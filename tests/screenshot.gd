@@ -60,12 +60,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.2.1"
-	Updater.release_notes = "• Clearer visual style\n• Pick a leaderboard name after every run\n• Up to 8 saved leaderboard names"
+	Updater.latest_version = "1.2.3"
+	Updater.release_notes = "• One-click updates: press UPDATE NOW and blockblockgo replaces itself and reopens\n• Your scores, names and settings are always kept\n• Small fixes and polish"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.2.1-windows.zip"
-	Updater.asset_size = 73400320
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.1-windows.zip"
+	Updater.asset_name = "blockblockgo-1.2.3-windows.zip"
+	Updater.asset_size = 44642090
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.3-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame

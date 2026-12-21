@@ -181,6 +181,7 @@ var _update_status: Label
 var _update_progress: ProgressBar
 var _update_primary: Button
 var _update_release: Button
+var _update_close: Button
 var _last_offered := ""
 var _open_after_check := false
 
@@ -199,30 +200,50 @@ func _refresh_update() -> void:
 		Ui.BAD if Updater.state == Updater.State.ERROR else Ui.MUTED)
 
 	if Updater.state == Updater.State.AVAILABLE:
+		_open_after_check = false
 		if Updater.latest_version != _last_offered:
 			_last_offered = Updater.latest_version
 			call_deferred("_open_update_dialog")
 	elif _open_after_check and Updater.state in [
-			Updater.State.UP_TO_DATE, Updater.State.ERROR]:
+			Updater.State.UP_TO_DATE, Updater.State.ERROR, Updater.State.NOT_CONFIGURED]:
 		_open_after_check = false
 		call_deferred("_open_update_dialog")
 
 	if _update_overlay == null:
 		return
-	_update_title.text = "UPDATE AVAILABLE" if Updater.state != Updater.State.READY else "UPDATE READY"
+	var busy := Updater.state in [Updater.State.DOWNLOADING, Updater.State.INSTALLING]
+	match Updater.state:
+		Updater.State.DOWNLOADING, Updater.State.INSTALLING:
+			_update_title.text = "UPDATING BLOCKBLOCKGO"
+		Updater.State.READY:
+			_update_title.text = "UPDATE READY"
+		Updater.State.ERROR:
+			_update_title.text = "UPDATE FAILED"
+		_:
+			_update_title.text = "UPDATE AVAILABLE"
 	_update_meta.text = _meta_text()
 	_update_notes.text = Updater.release_notes if not Updater.release_notes.is_empty() else "No release notes were provided."
 
 	match Updater.state:
 		Updater.State.DOWNLOADING:
-			_update_status.text = "Downloading %s…" % _size_text(Updater.asset_size)
+			var percent := int(round(Updater.progress * 100.0))
+			if OS.has_feature("android"):
+				_update_status.text = ("Downloading %s… %d%%. When it finishes, Android asks you to confirm the update." \
+					% [_size_text(Updater.asset_size), percent])
+			else:
+				_update_status.text = ("Downloading %s… %d%%. Keep the game open — it closes, installs the update and reopens by itself." \
+					% [_size_text(Updater.asset_size), percent])
+		Updater.State.INSTALLING:
+			_update_status.text = Updater.install_note
 		Updater.State.READY:
-			_update_status.text = ("Saved to %s" % Updater.download_path) if Updater.checksum_verified \
-				else "Saved, but this release published no checksum to verify."
+			_update_status.text = Updater.install_note if not Updater.install_note.is_empty() \
+				else ("Saved to %s" % Updater.download_path)
 		Updater.State.ERROR:
 			_update_status.text = Updater.error_text
 		Updater.State.NOT_CONFIGURED:
 			_update_status.text = "Publishing identifiers have not been filled in yet. This build makes no update requests."
+		Updater.State.UP_TO_DATE:
+			_update_status.text = "You're already running the newest version."
 		_:
 			_update_status.text = ""
 
@@ -232,25 +253,29 @@ func _refresh_update() -> void:
 	_update_progress.value = Updater.progress * 100.0
 
 	_update_primary.visible = true
-	_update_primary.disabled = false
+	_update_primary.disabled = busy
 	match Updater.state:
 		Updater.State.AVAILABLE:
 			var has_asset := not Updater.asset_url.is_empty()
-			_update_primary.text = ("DOWNLOAD %s" % _size_text(Updater.asset_size)) if has_asset else "NO PACKAGE FOR THIS PLATFORM"
+			_update_primary.text = ("UPDATE NOW (%s)" % _size_text(Updater.asset_size)) if has_asset else "NO PACKAGE FOR THIS PLATFORM"
 			_update_primary.disabled = not has_asset
 		Updater.State.DOWNLOADING:
-			_update_primary.text = "DOWNLOADING…"
-			_update_primary.disabled = true
+			_update_primary.text = "UPDATING… %d%%" % int(round(Updater.progress * 100.0))
+		Updater.State.INSTALLING:
+			_update_primary.text = "UPDATING…"
 		Updater.State.READY:
-			_update_primary.text = "OPEN DOWNLOADED FILE"
+			_update_primary.text = "INSTALL UPDATE" if OS.has_feature("android") else "SHOW DOWNLOADED FILE"
 		Updater.State.ERROR:
-			_update_primary.text = "CHECK AGAIN"
+			_update_primary.text = "TRY AGAIN"
 		Updater.State.NOT_CONFIGURED:
 			_update_primary.visible = false
 		_:
-			_update_primary.text = "REFRESH"
+			_update_primary.text = "CHECK AGAIN"
+	_update_release.disabled = busy
 	_update_release.visible = not Updater.release_url.is_empty() \
 		or not Branding.releases_url().is_empty()
+	_update_close.disabled = busy
+	_update_close.text = "PLEASE WAIT…" if busy else "LATER"
 
 
 func _meta_text() -> String:
@@ -275,6 +300,10 @@ func _open_update_dialog() -> void:
 
 
 func _close_update_dialog() -> void:
+	# Once an update is on its way there is nothing left to cancel: the game
+	# closes, replaces itself and reopens by itself.
+	if Updater.state in [Updater.State.DOWNLOADING, Updater.State.INSTALLING]:
+		return
 	if _update_overlay != null:
 		_update_overlay.visible = false
 
@@ -325,11 +354,14 @@ func _build_update_overlay() -> void:
 	_update_status.custom_minimum_size = Vector2(540, 0)
 	box.add_child(_update_status)
 
+	var keep := Ui.label("Your scores, names and settings are kept.", 12, Color(Ui.MUTED, 0.85))
+	box.add_child(keep)
+
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 10)
 	box.add_child(actions)
 
-	_update_primary = Ui.button("DOWNLOAD", 17, true, 260)
+	_update_primary = Ui.button("UPDATE NOW", 17, true, 260)
 	_update_primary.custom_minimum_size = Vector2(260, 46)
 	_update_primary.pressed.connect(_on_update_primary)
 	actions.add_child(_update_primary)
@@ -339,10 +371,10 @@ func _build_update_overlay() -> void:
 	_update_release.pressed.connect(func() -> void: Updater.open_release_page())
 	actions.add_child(_update_release)
 
-	var close := Ui.button("LATER", 15, false, 130)
-	close.custom_minimum_size = Vector2(130, 46)
-	close.pressed.connect(_close_update_dialog)
-	actions.add_child(close)
+	_update_close = Ui.button("LATER", 15, false, 150)
+	_update_close.custom_minimum_size = Vector2(150, 46)
+	_update_close.pressed.connect(_close_update_dialog)
+	actions.add_child(_update_close)
 
 	_update_overlay.visible = false
 
@@ -352,9 +384,8 @@ func _on_update_primary() -> void:
 		Updater.State.AVAILABLE:
 			Updater.download()
 		Updater.State.READY:
-			_update_status.text = Updater.install()
-		Updater.State.ERROR:
-			_on_check_updates()
+			Updater.install()
+			_refresh_update()
 		_:
 			_on_check_updates()
 

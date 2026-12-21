@@ -1,51 +1,43 @@
-# blockblockgo v1.2.1
+# blockblockgo v1.2.3
 
-A small polish update: clearer visuals, a leaderboard name choice after **every**
-finished run (win or game over), and a roster capped at eight saved names.
-Versioning now follows a simple rule: small fixes and edits bump the third digit
-(`1.2.0 → 1.2.1`); big updates and features bump the second (`1.2.x → 1.3.0`).
+A small update all about **updating**: press **UPDATE NOW** once and
+blockblockgo installs the new version and reopens by itself.
 
 ## What changed
 
-### Pick a leaderboard name after every run
+### One-press updates
 
-- **Every finished run now asks who goes on the local leaderboard** — game over
-  as well as victory. The run is not stored until a name is chosen.
-- **Pick an old name or make a new one.** Saved names appear as one-click
-  buttons: pressing one records the run under that name straight away. Or type
-  a new name in the field and press **SAVE SCORE** (or **SAVE WIN** on a
-  completed run).
-- **Up to 8 names are kept.** The roster starts with the newest name and shows
-  a counter such as `LEADERBOARD NAMES (5 / 8)` on the leaderboard and profile
-  screens. When all 8 slots are full, saving under a new name replaces the
-  oldest one and the confirmation line says which name was replaced.
-- Leaving the finish screen with RETRY, PLAY AGAIN or MAIN MENU still keeps the
-  run, stored under the name in the field (or your display name if the field is
-  blank).
-- Older saves that stored more names are trimmed to the newest 8 on load.
-- The leaderboard's RESULT column now reads `WIN` or `FINISHED` instead of the
-  ambiguous `LOCAL`.
+- **Press UPDATE NOW and that's it.** blockblockgo downloads the new version,
+  verifies it, replaces the old copy and reopens as the new version — no
+  folders to find, no files to unzip, no manual copying.
+- **On Windows the game closes, swaps itself and comes back.** A short
+  "Installing…" message appears, the window closes, and blockblockgo reopens in
+  the new version a moment later. If the game lives in a protected folder such
+  as `Program Files`, it says so before closing and tells you to move
+  `blockblockgo.exe` somewhere you own (such as the Desktop).
+- **On Android the verified update goes straight to the installer.** Tap
+  **UPDATE** on Android's prompt and the app reopens as the new version. The
+  first time, Android may ask you to allow "install unknown apps" for
+  blockblockgo — that switch belongs to your phone's settings. If the prompt
+  does not appear, press **INSTALL UPDATE** in the dialog to try again.
+- **Safer downloads.** Every update is checked against the SHA-256 fingerprint
+  GitHub publishes for the file. If it does not match, or the release has no
+  fingerprint, the file is deleted and never installed. The dialog tells you
+  why and offers TRY AGAIN.
+- **No accidental clicks while updating.** Once an update is under way, LATER
+  and RELEASE PAGE lock and the dialog shows download progress, then
+  "Installing…", until the game reopens. The menu footer shows the same
+  status.
+- **Updates never touch your stuff.** Scores, leaderboard names, settings and
+  milestones are kept exactly as they are. Leftover update files are cleaned
+  up on the next launch.
 
-### Clearer visual style
+### Smaller touches
 
-- Brighter secondary text and a dedicated sky-blue heading colour so section
-  titles, captions and values are easy to tell apart.
-- Panels, buttons and dropdowns now have crisp borders, with obvious hover,
-  pressed and keyboard-focus states. Text boxes light up with a bright outline
-  when focused.
-- Calmer background: fewer drifting tetromino silhouettes at lower opacity, so
-  the playfield and panels stand out.
-- Brighter playfield grid and frame so the stack, ghost piece and active piece
-  are easier to read.
-- Finish overlays (game over and victory) now scroll on short screens instead
-  of clipping the summary and name picker.
-
-### Versioning rule
-
-- Small fixes and edits bump the third number (patch): `1.2.0 → 1.2.1`.
-- Big updates and features bump the second number (minor): `1.2.x → 1.3.0`.
-- The Android `version/code` increases with every release so updates install
-  cleanly over older builds.
+- The update dialog now shows the installed and latest version, the package
+  size and a reminder that scores, names and settings are kept.
+- Update failures are worded in plain language instead of raw error codes
+  wherever possible.
 
 ## Everything in the game
 
@@ -59,11 +51,9 @@ Versioning now follows a simple rule: small fixes and edits bump the third digit
   floor, lock delay is 0.12 s with only 4 lock resets, and every 10 s after a
   14 s grace period a garbage row with one or two holes rises from the bottom.
   Down (or S) snaps the piece straight to the floor. Win goal: 50 lines.
-- Shared menu, saves, statistics, milestones, local leaderboards and credits.
-  Existing players keep their settings and records.
-
-## Music and platforms
-
+- Pick a leaderboard name after every finished run (up to 8 saved names), view
+  local leaderboards, profile, statistics and milestones. Existing players keep
+  their settings and records.
 - Twelve original tracks rendered from scratch by `tools/make_music.py`, three
   per place (Home, Champions, Classic, Impossible), picked independently in
   Settings → Audio with a ▶ preview button beside each picker.
@@ -74,12 +64,10 @@ Versioning now follows a simple rule: small fixes and edits bump the third digit
 
 ## Updates
 
-- Checks the latest GitHub release at startup (silently) or on demand, shows
-  version, notes and package size, downloads only with consent, and verifies
-  the SHA-256 digest published by GitHub for the asset.
-- Never overwrites saves or settings. Releases come from
-  `trexcorcoran-design/blockblock-go` and carry the Windows zip, the Android
-  APK and `SHA256SUMS.txt`.
+- Checks the latest GitHub release at startup (silently) or on demand from
+  `CHECK FOR UPDATES`.
+- Releases come from `trexcorcoran-design/blockblock-go` and carry the Windows
+  zip, the Android APK and `SHA256SUMS.txt`.
 
 ## Checksums
 

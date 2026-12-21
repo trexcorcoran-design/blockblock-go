@@ -24,7 +24,7 @@ only one exposed. The legacy client remains dormant.
 
 ### Versioning rule
 
-blockblockgo uses `MAJOR.MINOR.PATCH` versions (for example `1.2.1`):
+blockblockgo uses `MAJOR.MINOR.PATCH` versions (for example `1.2.3`):
 
 - **Patch — third digit** (`1.2.0 → 1.2.1`): small fixes, text edits, visual
   tweaks and other minor polish. This is the default for everyday updates.
@@ -95,6 +95,12 @@ app and players lose their saves. If the app was ever previously published
 under another package id, keep that old id instead and change it in
 `export_presets.cfg` before the first store/APK release.
 
+The Android preset also declares `android.permission.REQUEST_INSTALL_PACKAGES`
+(`permissions/custom_permissions`) so the in-game updater can hand a downloaded
+APK to Android's installer. On first use Android may still ask the player to
+allow "install unknown apps" for blockblockgo — that switch is controlled by
+the phone's settings and cannot be bypassed by the game.
+
 ## 3. Build a release
 
 ```powershell
@@ -112,15 +118,16 @@ The script builds release exports, produces these assets with the exact names
 the in-game updater expects, and writes `SHA256SUMS.txt`:
 
 ```text
-blockblockgo-1.2.1-windows.zip
-blockblockgo-1.2.1-android.apk
+blockblockgo-1.2.3-windows.zip
+blockblockgo-1.2.3-android.apk
 SHA256SUMS.txt
 ```
 
 The updater picks the `.zip` on Windows and the `.apk` on Android, then verifies
 the SHA-256 digest that GitHub attaches to the uploaded asset. If GitHub has no
-digest, the game says the download could not be verified instead of silently
-trusting it.
+digest, the package is discarded and never installed; the dialog says so and
+points at the release page. Wait for GitHub to finish showing the digest on the
+uploaded assets before publishing the release as latest.
 
 ## 4. Publish on GitHub
 
@@ -131,21 +138,21 @@ With GitHub CLI signed in (`gh auth login`):
 
 ```powershell
 git push -u origin main
-git push origin v1.2.1
-gh release create v1.2.1 build\release\* --title "blockblockgo v1.2.1" --notes-file RELEASE_NOTES.md
+git push origin v1.2.3
+gh release create v1.2.3 build\release\* --title "blockblockgo v1.2.3" --notes-file RELEASE_NOTES.md
 ```
 
 Without GitHub CLI, push from a terminal or GitHub Desktop, then use the
 website:
 
-1. Push the `main` branch and the `v1.2.1` tag.
+1. Push the `main` branch and the `v1.2.3` tag.
 2. Open <https://github.com/trexcorcoran-design/blockblock-go/releases/new>.
-3. Pick the existing `v1.2.1` tag, set the title to `blockblockgo v1.2.1` and
+3. Pick the existing `v1.2.3` tag, set the title to `blockblockgo v1.2.3` and
    paste `RELEASE_NOTES.md` into the description.
-4. Attach `blockblockgo-1.2.1-windows.zip`, `blockblockgo-1.2.1-android.apk` and
+4. Attach `blockblockgo-1.2.3-windows.zip`, `blockblockgo-1.2.3-android.apk` and
    `SHA256SUMS.txt` from `build\release\`, then click **Publish release**.
 
-- Use a plain semantic version tag (`v1.2.1`), following the versioning rule
+- Use a plain semantic version tag (`v1.2.3`), following the versioning rule
   above.
 - Do not mark the release as a pre-release if it should be offered as an
   update; the checker reads `/releases/latest`.
@@ -159,21 +166,67 @@ not required for updates to work.
 
 ## 5. What the updater does and does not do
 
-- Startup: one silent metadata request; offline or rate-limited starts are not
-  interrupted.
-- Available update: shows version, release notes, installed version and package
-  size; nothing downloads until the player presses DOWNLOAD.
-- Download: writes to `user://updates/`, shows progress, checks SHA-256, and
-  refuses a mismatched file.
-- Install: Android asks the system to install the APK (the player may need to
-  allow installs from this app first). Desktop reveals the downloaded file
-  instead of executing it. Saves and settings live outside the update folder and
-  are never overwritten.
-- Failures show the HTTP/error reason and a retry action.
+The updater is one-press: the player presses **UPDATE NOW** once and the game
+installs the new version and reopens by itself.
 
-A fully silent in-app APK installation intent needs a small Android plugin, and
-the current build uses the system file flow. The install button states exactly
-what happened rather than claiming a silent install.
+- Startup: one silent metadata request; offline or rate-limited starts are not
+  interrupted. Stale downloads and folders in `user://updates/` are cleared
+  (the helper log `apply_update.log` is kept for diagnosis).
+- Available update: shows installed and latest version, release notes, package
+  size and a reminder that scores, names and settings are kept. Nothing is
+  downloaded until the player presses **UPDATE NOW**.
+- Download: writes to `user://updates/`, shows progress in the dialog and in
+  the menu footer, and locks LATER / RELEASE PAGE while the update is under way
+  so nobody closes it halfway by accident.
+- Verify: compares the SHA-256 digest GitHub publishes for the asset. A
+  mismatched digest — or a release with no digest — is deleted and never
+  installed; the dialog explains why and offers TRY AGAIN.
+- Windows install: extracts `blockblockgo.exe` from the zip, checks that it is
+  a real executable and that the game's folder is writable, then starts a
+  hidden PowerShell helper (`user://updates/apply_update.ps1`, written with a
+  UTF-8 byte-order mark so non-English folder names work). The dialog shows
+  "Installing vX — blockblockgo will close, replace itself and reopen in a
+  moment", the game quits, the helper waits for the process to exit, copies the
+  new executable over the old one (retrying for up to 20 s), deletes the
+  staged copy and zip, and launches the new version. If Windows refuses (for
+  example the exe sits in `Program Files`), the update stops before the game
+  closes and tells the player to move the exe to a folder they own. If the
+  relaunch itself fails, the helper shows a message box instead of failing
+  silently. Only an executable whose name starts with `blockblockgo` and ends
+  with `.exe` is ever replaced, so the Godot editor can never overwrite itself.
+- Android install: hands the verified APK in `user://updates/` to Android's
+  package installer through `OS.shell_open` (Godot's FileProvider). The system
+  always requires one confirmation: the player taps **UPDATE** on Android's
+  prompt, then **OPEN** when it finishes. If the prompt does not appear, the
+  dialog keeps an **INSTALL UPDATE** button to try again. The first update may
+  ask the player to allow "install unknown apps" for blockblockgo in the
+  phone's settings; Android does not let an app skip that switch.
+- Outside the packaged Windows exe (for example when running from the Godot
+  editor) nothing is replaced: the verified package is saved and the dialog
+  offers to show the folder.
+- Saves, names and settings live outside `user://updates/` and are never
+  touched. Failures show the HTTP/error reason and a retry action.
+
+`version/code` must increase every release and the APK must be signed with the
+same key, otherwise Android refuses to install the update over the old app or
+treats it as a different app.
+
+### Testing the one-click Windows update without publishing
+
+The packaged exe accepts two local test arguments after `--`:
+
+```powershell
+# Offer a local zip as the "available update" (the dialog still waits for UPDATE NOW)
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.3-windows.zip
+
+# Also press UPDATE NOW automatically, then watch the game close, replace
+# itself with the zip's exe and reopen.
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.3-windows.zip --update-test-auto
+```
+
+Use a copy of the exe in a scratch folder for this, never the copy you care
+about. Normal play never passes these arguments; the checksum is still taken
+from the local zip, so the hook cannot install remote content by itself.
 
 ## 6. Security notes
 

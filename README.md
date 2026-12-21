@@ -155,7 +155,7 @@ window title, credits and footers consistent. The current public name is
 **blockblockgo**, kept "for now" and easy to change again in one place (plus
 the window/export configuration in `project.godot` and `export_presets.cfg`).
 
-Versions use `MAJOR.MINOR.PATCH` (for example `1.2.1`). Small fixes, text edits
+Versions use `MAJOR.MINOR.PATCH` (for example `1.2.3`). Small fixes, text edits
 and visual tweaks bump the third digit (`1.2.0 → 1.2.1`); big updates and new
 features bump the second (`1.2.x → 1.3.0`). The full bump checklist lives in
 [docs/PUBLISHING.md](docs/PUBLISHING.md).
@@ -173,8 +173,10 @@ godot --headless --path . res://tests/scene_smoke.tscn
 - `scene_smoke.tscn` — boots every screen, drives real Champions, Classic and
   Impossible runs, checks the soft-drop cap and lock-reset rules, the Impossible
   Down-to-snap hard drop and garbage rise, the finish-screen name picker and
-  local leaderboard, per-mode music switching, touch and mouse controls and
-  save/record behaviour.
+  local leaderboard, per-mode music switching, touch and mouse controls,
+  save/record behaviour and the one-click updater (checksum refusals, dialog
+  lock while updating, stale-file cleanup, and a real run of the generated
+  Windows replace-and-relaunch helper).
 
 Visual QA helper (writes PNGs to `user://`):
 
@@ -212,10 +214,20 @@ personal bests are real.
 ## Updates
 
 `scripts/net/updater.gd` checks the latest GitHub release, compares versions,
-shows release notes, downloads only after consent, verifies the SHA-256 digest
-GitHub publishes for the asset, and never touches saves or settings. Windows
-updates are zips; Android updates are APKs. The repository and release steps are
-documented in [docs/PUBLISHING.md](docs/PUBLISHING.md).
+shows release notes and waits for one press of **UPDATE NOW**. That one press
+downloads the package, verifies the SHA-256 digest GitHub publishes for the
+asset, and installs it without further questions:
+
+- **Windows** — the game shows "Installing…", closes, a small helper swaps
+  `blockblockgo.exe` for the new one and the new version opens by itself.
+- **Android** — the verified APK is handed to Android's installer; the player
+  confirms once on Android's prompt and the app reopens as the new version. If
+  the prompt does not appear, the dialog keeps an **INSTALL UPDATE** button.
+
+A mismatched or missing checksum is discarded and never installed. Updates
+never touch saves, names or settings (Windows updates are zips; Android
+updates are APKs). The repository, release steps and the offline Windows
+self-update test hooks are documented in [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 The update source is `trexcorcoran-design/blockblock-go` on GitHub
 (`GITHUB_OWNER`/`GITHUB_REPO` in `branding.gd`). Until the first release is

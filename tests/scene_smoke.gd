@@ -998,11 +998,53 @@ func _test_touch_controls() -> void:
 
 # ------------------------------------------------------------------ updates
 
+func _make_test_zip(zip_path: String, entries: Dictionary) -> bool:
+	DirAccess.make_dir_recursive_absolute(zip_path.get_base_dir())
+	if FileAccess.file_exists(zip_path):
+		DirAccess.remove_absolute(zip_path)
+	var packer := ZIPPacker.new()
+	if packer.open(zip_path) != OK:
+		return false
+	for entry_name in entries.keys():
+		if packer.start_file(str(entry_name)) != OK:
+			packer.close()
+			return false
+		packer.write_file(entries[entry_name] as PackedByteArray)
+		packer.close_file()
+	packer.close()
+	return true
+
+
+func _snapshot_updater() -> Dictionary:
+	return {
+		"state": Updater.state,
+		"error_text": Updater.error_text,
+		"install_note": Updater.install_note,
+		"latest_version": Updater.latest_version,
+		"release_notes": Updater.release_notes,
+		"release_url": Updater.release_url,
+		"asset_name": Updater.asset_name,
+		"asset_url": Updater.asset_url,
+		"asset_size": Updater.asset_size,
+		"asset_digest": Updater.asset_digest,
+		"download_path": Updater.download_path,
+		"checksum_verified": Updater.checksum_verified,
+		"progress": Updater.progress,
+		"_test_zip": Updater._test_zip,
+		"manual_requested": Updater.manual_requested,
+	}
+
+
+func _restore_updater(saved: Dictionary) -> void:
+	for key in saved.keys():
+		Updater.set(key, saved[key])
+	Updater.state_changed.emit()
+
+
 func _test_updater() -> void:
 	print("\n[update checker]")
 	# With no repository set the checker must explain itself and stay offline.
-	# Once Branding.GITHUB_OWNER/REPO are filled in this branch is skipped; the
-	# network path is then exercised by a real release.
+	# Once Branding.GITHUB_OWNER/REPO are filled in this branch is skipped.
 	if not Branding.update_check_configured():
 		Updater.check(true)
 		await _frames(2)
@@ -1020,7 +1062,230 @@ func _test_updater() -> void:
 		menu.queue_free()
 		await _frames(2)
 	else:
-		print("  skip  update repository already configured; network path not tested offline")
+		print("  skip  unconfigured-checker branch (repository is configured)")
+
+	# Offline tests of the one-click update path: a locally built package stands
+	# in for the GitHub asset, so nothing here touches the network.
+	var saved := _snapshot_updater()
+	var test_dir := ProjectSettings.globalize_path("user://updater_selftest")
+	var good_exe := PackedByteArray()
+	good_exe.resize(1048576)
+	good_exe[0] = 0x4D
+	good_exe[1] = 0x5A
+	var tiny_exe := PackedByteArray([0x4D, 0x5A, 0x00, 0x01])
+	var good_zip := test_dir.path_join("blockblockgo-9.9.9-windows.zip")
+	var no_exe_zip := test_dir.path_join("no-exe.zip")
+	var tiny_zip := test_dir.path_join("tiny.zip")
+	_check(_make_test_zip(good_zip, {"blockblockgo.exe": good_exe}), "test update zip can be built")
+	_check(_make_test_zip(no_exe_zip, {"readme.txt": "nothing here".to_utf8_buffer()}), "test zip without executable can be built")
+	_check(_make_test_zip(tiny_zip, {"blockblockgo.exe": tiny_exe}), "test zip with a tiny executable can be built")
+
+	# Package extraction checks.
+	var missing := Updater._extract_windows_exe(no_exe_zip)
+	_check(not bool(missing.get("ok", true)) and str(missing.get("error", "")).contains("did not contain"), "zip without blockblockgo.exe is rejected")
+	var tiny := Updater._extract_windows_exe(tiny_zip)
+	_check(not bool(tiny.get("ok", true)) and str(tiny.get("error", "")).contains("invalid"), "zip with a bogus executable is rejected")
+	var not_zip := Updater._extract_windows_exe(ProjectSettings.globalize_path("user://updater_selftest/nope.zip"))
+	_check(not bool(not_zip.get("ok", true)), "missing package is rejected")
+	var extracted := Updater._extract_windows_exe(good_zip)
+	_check(bool(extracted.get("ok", false)), "valid package yields a staged executable")
+	var staged_abs := str(extracted.get("path", ""))
+	_check(FileAccess.file_exists(staged_abs) and FileAccess.get_file_as_bytes(staged_abs).size() == good_exe.size(), "staged executable has the full package contents")
+
+	# Digest refusal: a mismatched or missing checksum must never install.
+	Updater._setup_test_update(good_zip)
+	_check(Updater.state == Updater.State.AVAILABLE and Updater._test_zip == good_zip, "self-test package is offered as an available update")
+	Updater.asset_digest = "sha256:" + "0".repeat(64)
+	Updater.download()
+	await get_tree().create_timer(1.0).timeout
+	_check(Updater.state == Updater.State.ERROR and Updater.error_text.to_lower().contains("checksum mismatch"), "mismatched checksum is refused")
+	var refused_copy := ProjectSettings.globalize_path(Updater.UPDATE_DIR.path_join("blockblockgo-9.9.9-windows.zip"))
+	_check(Updater.download_path.is_empty() and not FileAccess.file_exists(refused_copy), "refused package is deleted from the update folder")
+
+	Updater._setup_test_update(good_zip)
+	Updater.asset_digest = ""
+	Updater.download()
+	await get_tree().create_timer(1.0).timeout
+	_check(Updater.state == Updater.State.ERROR and Updater.error_text.to_lower().contains("checksum"), "release without a checksum is not installed")
+
+	# Happy path outside the packaged Windows exe: verified, then READY for the
+	# player to open (the editor is never allowed to overwrite itself).
+	Updater._setup_test_update(good_zip)
+	_updater_clean_dir()
+	Updater.download()
+	await get_tree().create_timer(1.0).timeout
+	_check(Updater.state == Updater.State.READY, "verified package reaches READY from a single download press")
+	_check(Updater.checksum_verified, "checksum flag is set after verification")
+	_check(not Updater.download_path.is_empty() and FileAccess.file_exists(Updater.download_path), "verified package stays on disk")
+	_check(is_equal_approx(Updater.progress, 1.0), "progress reaches 100%")
+	_check(Updater.install_note.to_lower().contains("verified"), "install note confirms the download was verified")
+	_check(Updater.status_line().to_lower().contains("ready"), "footer status announces the ready update")
+
+	# The dialog takes over while downloading/installing: busy states lock the
+	# primary and close buttons and explain that the game reopens by itself.
+	var menu = load("res://scenes/main_menu.tscn").instantiate()
+	get_tree().root.add_child(menu)
+	await _frames(2)
+	Updater.state = Updater.State.DOWNLOADING
+	Updater.asset_size = 44642090
+	Updater.progress = 0.42
+	Updater.state_changed.emit()
+	menu._open_update_dialog()
+	await _frames(1)
+	var primary: Button = menu.get("_update_primary")
+	var closer: Button = menu.get("_update_close")
+	var progress_bar: ProgressBar = menu.get("_update_progress")
+	_check(menu.get("_update_title").text.contains("UPDATING"), "dialog title switches to updating while busy")
+	_check(primary.disabled and primary.text.contains("42%"), "primary button shows progress and is locked while downloading")
+	_check(closer.disabled, "close button is locked while downloading")
+	_check(progress_bar.visible and absf(progress_bar.value - 42.0) < 0.5, "progress bar mirrors download progress")
+	_check(menu.get("_update_status").text.contains("reopens by itself") or menu.get("_update_status").text.contains("confirm the update"), "status text says the game reopens by itself")
+	menu._close_update_dialog()
+	_check(menu.get("_update_overlay").visible, "closing the dialog is ignored while an update is under way")
+
+	Updater.state = Updater.State.INSTALLING
+	Updater.install_note = "Installing v9.9.9 — blockblockgo will close, replace itself and reopen in a moment."
+	Updater.state_changed.emit()
+	await _frames(1)
+	_check(menu.get("_update_title").text.contains("UPDATING"), "dialog title stays in updating state while installing")
+	_check(menu.get("_update_status").text.contains("reopen"), "installing note explains the automatic restart")
+	_check(primary.disabled and closer.disabled and menu.get("_update_release").disabled, "all dialog actions are locked while installing")
+	_check(menu.get("_update_progress").visible == false, "progress bar is hidden while installing")
+
+	Updater.state = Updater.State.AVAILABLE
+	Updater.latest_version = "9.9.9"
+	Updater.asset_url = "test://local"
+	Updater.asset_size = 44642090
+	Updater.install_note = ""
+	Updater.state_changed.emit()
+	await _frames(1)
+	_check(primary.text.begins_with("UPDATE NOW"), "available update offers one-press UPDATE NOW")
+	_check(not primary.disabled and not closer.disabled, "available update can be started or postponed")
+	menu.queue_free()
+	await _frames(2)
+
+	# Startup cleanup removes stale packages and folders but keeps the log.
+	_updater_clean_dir()
+	var stale_zip := ProjectSettings.globalize_path(Updater.UPDATE_DIR.path_join("old-update.zip"))
+	var stale_dir := ProjectSettings.globalize_path(Updater.UPDATE_DIR.path_join("old-folder"))
+	var stale_log := ProjectSettings.globalize_path(Updater.UPDATE_DIR.path_join(Updater.HELPER_LOG_NAME))
+	_write_text(stale_zip, "old")
+	DirAccess.make_dir_recursive_absolute(stale_dir)
+	_write_text(stale_dir.path_join("nested.txt"), "old")
+	_write_text(stale_log, "kept log")
+	Updater._clean_update_dir()
+	_check(not FileAccess.file_exists(stale_zip), "cleanup removes stale packages")
+	_check(not DirAccess.dir_exists_absolute(stale_dir), "cleanup removes stale folders")
+	_check(FileAccess.file_exists(stale_log), "cleanup keeps the update helper log")
+	_updater_clean_dir()
+
+	var helper := _test_windows_helper()
+	_check(helper.get("ok", false), "Windows helper: " + str(helper.get("detail", "")))
+
+	Updater._test_zip = ""
+	_remove_tree(test_dir)
+	_remove_tree(ProjectSettings.globalize_path("user://updater_helper_test"))
+	_restore_updater(saved)
+	await _frames(2)
+	_check(Updater.state == saved["state"], "update state restored after tests")
+
+
+func _write_text(path: String, text: String) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file != null:
+		file.store_string(text)
+		file.close()
+
+
+func _remove_tree(path: String) -> void:
+	if DirAccess.dir_exists_absolute(path):
+		Updater._remove_children(path)
+		DirAccess.remove_absolute(path)
+	elif FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+
+func _updater_clean_dir() -> void:
+	# Empties user://updates except the helper log, like a fresh launch does.
+	Updater._clean_update_dir()
+	var log_abs := ProjectSettings.globalize_path(Updater.UPDATE_DIR.path_join(Updater.HELPER_LOG_NAME))
+	if FileAccess.file_exists(log_abs):
+		DirAccess.remove_absolute(log_abs)
+
+
+## Exercises the generated PowerShell helper for real on Windows: it must wait
+## for a finished process, copy the staged file over the target, launch the
+## new target and clean up. The staged/target files are harmless batch scripts
+## in a temp folder, and the recorded game PID is swapped for a dead one.
+func _test_windows_helper() -> Dictionary:
+	if not OS.has_feature("windows"):
+		return {"ok": true, "detail": "skipped (not Windows)"}
+	var dir_abs := ProjectSettings.globalize_path("user://updater_helper_test")
+	_remove_tree(dir_abs)
+	DirAccess.make_dir_recursive_absolute(dir_abs)
+	var staged_abs := dir_abs.path_join("staged.cmd")
+	var target_abs := dir_abs.path_join("blockblockgo-test.cmd")
+	var zip_abs := dir_abs.path_join("package.zip")
+	var marker_abs := dir_abs.path_join("relaunched.txt")
+	_write_text(staged_abs, "@echo off\r\necho replaced>\"%~dp0relaunched.txt\"\r\n")
+	_write_text(target_abs, "@echo off\r\necho old\r\n")
+	_write_text(zip_abs, "old package")
+	_updater_clean_dir()
+
+	var helper_abs := Updater._write_windows_helper(staged_abs, target_abs, zip_abs)
+	if helper_abs.is_empty():
+		return {"ok": false, "detail": "helper script could not be written"}
+	var raw := FileAccess.get_file_as_bytes(helper_abs)
+	if raw.size() < 3 or raw[0] != 0xEF or raw[1] != 0xBB or raw[2] != 0xBF:
+		return {"ok": false, "detail": "helper script is missing its UTF-8 byte-order mark"}
+	var text := raw.get_string_from_utf8().trim_prefix("\ufeff")
+	if not text.contains(Updater._ps_quote(target_abs)) or not text.contains("Start-Process"):
+		return {"ok": false, "detail": "helper script does not reference the target path"}
+	var patched := PackedStringArray()
+	var replaced_pid := false
+	for line in text.split("\n"):
+		if line.begins_with("$gamePid = "):
+			patched.append("$gamePid = 999999")
+			replaced_pid = true
+		else:
+			patched.append(line)
+	if not replaced_pid:
+		return {"ok": false, "detail": "helper script has no game pid line"}
+	var test_helper := dir_abs.path_join("helper_test.ps1")
+	var helper_file := FileAccess.open(test_helper, FileAccess.WRITE)
+	if helper_file == null:
+		return {"ok": false, "detail": "could not write patched helper"}
+	helper_file.store_string("\ufeff" + "\n".join(patched))
+	helper_file.close()
+
+	# A stray output file from a previous run would hide a broken relaunch.
+	if FileAccess.file_exists(marker_abs):
+		DirAccess.remove_absolute(marker_abs)
+	var output: Array = []
+	var code := OS.execute(Updater._powershell_path(), [
+		"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", test_helper,
+	], output, true)
+	if code != 0:
+		return {"ok": false, "detail": "helper exited with code %d: %s" % [code, str(output)]}
+
+	var target_now := FileAccess.get_file_as_string(target_abs)
+	if target_now != "@echo off\r\necho replaced>\"%~dp0relaunched.txt\"\r\n":
+		return {"ok": false, "detail": "target was not replaced with the staged file"}
+	if FileAccess.file_exists(staged_abs):
+		return {"ok": false, "detail": "staged file was not removed after replacing"}
+	if FileAccess.file_exists(zip_abs):
+		return {"ok": false, "detail": "downloaded package was not removed after replacing"}
+	var waited := 0
+	while not FileAccess.file_exists(marker_abs) and waited < 100:
+		OS.delay_msec(50)
+		waited += 1
+	if not FileAccess.file_exists(marker_abs):
+		return {"ok": false, "detail": "new file was not launched"}
+	var log_text := FileAccess.get_file_as_string(ProjectSettings.globalize_path(Updater.UPDATE_DIR.path_join(Updater.HELPER_LOG_NAME)))
+	if not log_text.contains("replaced game executable") or not log_text.contains("done"):
+		return {"ok": false, "detail": "helper log is missing the success entries: " + log_text}
+	return {"ok": true, "detail": "waited, replaced the file, relaunched it, cleaned up and logged it"}
 
 
 # -------------------------------------------------------------------- exit

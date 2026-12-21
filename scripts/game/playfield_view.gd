@@ -50,7 +50,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, Vector2(w, h)), Color("070b16"))
 
 	# Faint grid.
-	var grid_color := Color(1, 1, 1, 0.045)
+	var grid_color := Color(1, 1, 1, 0.085)
 	for x in range(1, board.width):
 		draw_line(Vector2(x * CELL, 0), Vector2(x * CELL, h), grid_color, 1.0)
 	for y in range(1, board.height):
@@ -85,7 +85,7 @@ func _draw() -> void:
 			draw_rect(Rect2(0, y * CELL, w, CELL), Color(1, 1, 1, 0.82))
 
 	# Frame.
-	draw_rect(Rect2(Vector2.ZERO, Vector2(w, h)), Color(1, 1, 1, 0.12), false, 2.0)
+	draw_rect(Rect2(Vector2.ZERO, Vector2(w, h)), Color(1, 1, 1, 0.22), false, 2.0)
 
 
 func _color(index: int) -> Color:

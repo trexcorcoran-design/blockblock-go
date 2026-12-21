@@ -111,7 +111,7 @@ var _soft_progress := 0
 var _garbage_timer := 0.0
 var _garbage_interval := IMPOSSIBLE_GARBAGE_INTERVAL
 
-# Victory / local leaderboard name entry.
+# Victory / finish overlays and local leaderboard name entry.
 var _won := false
 var _win_result: Dictionary = {}
 var _win_sync_id := ""
@@ -337,7 +337,7 @@ func _build_ui() -> void:
 	if _modern():
 		var hold_panel := Ui.panel()
 		var hold_box := Ui.vbox(6)
-		hold_box.add_child(Ui.label("HOLD", 13, Ui.MUTED))
+		hold_box.add_child(Ui.section("HOLD", 13))
 		_hold_view = PreviewView.new(Vector2(138, 74), 14)
 		hold_box.add_child(_hold_view)
 		hold_panel.add_child(hold_box)
@@ -371,7 +371,7 @@ func _build_ui() -> void:
 
 	var next_panel := Ui.panel()
 	var next_box := Ui.vbox(6)
-	next_box.add_child(Ui.label("NEXT", 13, Ui.MUTED))
+	next_box.add_child(Ui.section("NEXT", 13))
 	var preview_count := 4 if _modern() else 1
 	for i in range(preview_count):
 		var pv := PreviewView.new(Vector2(138, 56 if preview_count > 1 else 86), 13 if preview_count > 1 else 16)
@@ -457,7 +457,7 @@ func _build_classic_ui() -> void:
 func _make_stat(title: String, value_size: int) -> Dictionary:
 	var panel := Ui.panel()
 	var box := Ui.vbox(0)
-	box.add_child(Ui.label(title, 13, Ui.MUTED))
+	box.add_child(Ui.section(title, 13))
 	var value := Ui.label("—", value_size, Ui.TEXT)
 	box.add_child(value)
 	panel.add_child(box)
@@ -1336,7 +1336,9 @@ func _game_over() -> void:
 		Audio.play("gameover")
 	_check_milestones()
 
-	var result := {
+	_win_recorded = false
+	_win_sync_id = ""
+	_win_result = {
 		"mode": mode,
 		"score": score,
 		"level": level,
@@ -1348,7 +1350,6 @@ func _game_over() -> void:
 		"combo": maxi(_max_combo, 0),
 		"pieces": pieces,
 	}
-	var report := SaveManager.record_game(result)
 
 	_over_pending = true
 	if mode == MODE_CLASSIC and not _crash:
@@ -1359,10 +1360,10 @@ func _game_over() -> void:
 		tween.tween_method(_set_curtain, 0.0, 20.0, 1.35)
 		tween.tween_callback(func() -> void:
 			_over_pending = false
-			_show_game_over(report))
+			_show_game_over())
 	else:
 		_over_pending = false
-		_show_game_over(report)
+		_show_game_over()
 
 
 func _set_curtain(value: float) -> void:
@@ -1372,20 +1373,20 @@ func _set_curtain(value: float) -> void:
 		classic_view.queue_redraw()
 
 
-func _show_game_over(report: Dictionary) -> void:
+## Game-over summary. The run is stored once the player chooses which saved
+## name (or new name) goes on the local leaderboard, the same way a win is.
+func _show_game_over() -> void:
 	_clear_overlay()
 	_overlay.visible = true
 
 	var dim := ColorRect.new()
-	dim.color = Color(0.02, 0.04, 0.09, 0.86)
+	dim.color = Color(0.02, 0.04, 0.09, 0.88)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_overlay.add_child(dim)
 
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_overlay.add_child(center)
-	var panel := Ui.panel(Color("111b30"), 18, 28)
-	panel.custom_minimum_size = Vector2(520, 0)
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(600, 0)
 	center.add_child(panel)
 	var box := Ui.vbox(10)
 	panel.add_child(box)
@@ -1408,7 +1409,7 @@ func _show_game_over(report: Dictionary) -> void:
 	grid_center.add_child(grid)
 	box.add_child(grid_center)
 
-	if report.get("new_best_score", false):
+	if score > int(SaveManager.personal_best(mode).get("score", 0)):
 		var best := Ui.label("NEW PERSONAL BEST!", 22, Ui.GOLD)
 		best.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(best)
@@ -1421,27 +1422,24 @@ func _show_game_over(report: Dictionary) -> void:
 		ms.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(ms)
 
-	if bool(report.get("recorded", false)):
-		var saved := Ui.label("Recorded on the local leaderboard as %s." % SaveManager.player_name(), 14, Ui.MUTED)
-		saved.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		box.add_child(saved)
-	elif bool(report.get("accepted", false)):
-		var empty := Ui.label("No score to record for this run.", 14, Ui.MUTED)
-		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		box.add_child(empty)
-	else:
-		var rejected := Ui.label("This score failed the local sanity check and was not recorded.", 14, Ui.BAD)
-		rejected.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		box.add_child(rejected)
+	box.add_child(Ui.spacer(2))
+	_build_name_section(box)
 
-	box.add_child(Ui.spacer(8))
-	var retry := Ui.button("RETRY", 22)
-	retry.pressed.connect(func() -> void: get_tree().reload_current_scene())
-	box.add_child(retry)
-	var menu := Ui.button("MAIN MENU", 20, false)
-	menu.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
-	box.add_child(menu)
-	retry.grab_focus()
+	box.add_child(Ui.spacer(4))
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 10)
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(actions)
+	var retry := Ui.button("RETRY", 18, false, 220)
+	retry.custom_minimum_size = Vector2(220, 46)
+	retry.pressed.connect(func() -> void: _leave_finish(true))
+	actions.add_child(retry)
+	var menu := Ui.button("MAIN MENU", 18, false, 220)
+	menu.custom_minimum_size = Vector2(220, 46)
+	menu.pressed.connect(func() -> void: _leave_finish(false))
+	actions.add_child(menu)
+	if _win_name_field != null:
+		_win_name_field.grab_focus()
 
 
 func _add_stat_row(grid: GridContainer, key: String, value: String) -> void:
@@ -1489,11 +1487,9 @@ func _show_win_overlay() -> void:
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_overlay.add_child(dim)
 
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_overlay.add_child(center)
+	var center := _finish_center()
 	var panel := Ui.panel(Color("111b30"), 18, 26)
-	panel.custom_minimum_size = Vector2(560, 0)
+	panel.custom_minimum_size = Vector2(600, 0)
 	center.add_child(panel)
 	var box := Ui.vbox(10)
 	panel.add_child(box)
@@ -1519,13 +1515,58 @@ func _show_win_overlay() -> void:
 	grid_center.add_child(grid)
 	box.add_child(grid_center)
 
+	box.add_child(Ui.spacer(2))
+	_build_name_section(box)
+
 	box.add_child(Ui.spacer(4))
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 10)
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(actions)
+	var retry := Ui.button("PLAY AGAIN", 18, false, 220)
+	retry.custom_minimum_size = Vector2(220, 46)
+	retry.pressed.connect(func() -> void: _leave_finish(true))
+	actions.add_child(retry)
+	var menu := Ui.button("MAIN MENU", 18, false, 220)
+	menu.custom_minimum_size = Vector2(220, 46)
+	menu.pressed.connect(func() -> void: _leave_finish(false))
+	actions.add_child(menu)
+
+	if _win_name_field != null:
+		_win_name_field.grab_focus()
+
+
+## Centres a finish panel on the overlay. On short screens it scrolls instead
+## of clipping the top and bottom of the summary.
+func _finish_center() -> CenterContainer:
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_overlay.add_child(scroll)
+	var margin := MarginContainer.new()
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	for side in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
+		margin.add_theme_constant_override(side, 14)
+	scroll.add_child(margin)
+	var center := CenterContainer.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	margin.add_child(center)
+	return center
+
+
+## Shared by the game-over and victory overlays: pick one of the saved
+## leaderboard names (at most SaveManager.MAX_NAMES) or type a new one.
+func _build_name_section(parent: VBoxContainer) -> void:
 	_win_name_section = Ui.vbox(8)
-	box.add_child(_win_name_section)
-	_win_name_section.add_child(Ui.label("WHO GOES ON THE LOCAL LEADERBOARD?", 14, Ui.MUTED))
+	parent.add_child(_win_name_section)
+	_win_name_section.add_child(Ui.section("WHO GOES ON THE LOCAL LEADERBOARD?", 14))
+	var save_text := "SAVE WIN" if bool(_win_result.get("won", false)) else "SAVE SCORE"
 	_win_name_section.add_child(Ui.wrapped(
-		"Pick a name you have used before, or type a new one. The win is attached to the chosen name.",
-		13, Ui.MUTED))
+		"Pick a saved name (up to %d are kept) to put this run on the board under it straight away, "
+		% SaveManager.MAX_NAMES
+		+ "or type a new name and press %s." % save_text, 13, Ui.MUTED))
 
 	var names := SaveManager.known_names()
 	if not names.is_empty():
@@ -1534,15 +1575,16 @@ func _show_win_overlay() -> void:
 		pick.add_theme_constant_override("h_separation", 8)
 		pick.add_theme_constant_override("v_separation", 8)
 		for known in names:
-			var b := Ui.button(known, 14, false, 160)
-			b.custom_minimum_size = Vector2(160, 38)
+			var b := Ui.button(known, 14, false, 168)
+			b.custom_minimum_size = Vector2(168, 38)
+			b.tooltip_text = "Save this run as %s" % known
 			b.pressed.connect(func() -> void:
-				if _win_recorded or _win_name_field == null:
-					return
-				_win_name_field.text = known
-				_win_name_field.grab_focus())
+				if not _win_recorded:
+					_record_finish(known))
 			pick.add_child(b)
-		_win_name_section.add_child(pick)
+		var pick_center := CenterContainer.new()
+		pick_center.add_child(pick)
+		_win_name_section.add_child(pick_center)
 
 	var entry_row := HBoxContainer.new()
 	entry_row.add_theme_constant_override("separation", 8)
@@ -1554,49 +1596,46 @@ func _show_win_overlay() -> void:
 	_win_name_field.custom_minimum_size = Vector2(0, 42)
 	_win_name_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_win_name_field.add_theme_font_size_override("font_size", 17)
-	_win_name_field.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 10))
-	_win_name_field.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 10))
-	_win_name_field.text_submitted.connect(_record_win)
+	_win_name_field.add_theme_color_override("font_color", Ui.TEXT)
+	_win_name_field.add_theme_color_override("font_placeholder_color", Color(Ui.MUTED, 0.75))
+	_win_name_field.add_theme_stylebox_override("normal", Ui.field_style(false))
+	_win_name_field.add_theme_stylebox_override("focus", Ui.field_style(true))
+	_win_name_field.text_submitted.connect(func(_t: String) -> void:
+		if _win_name_field != null:
+			_record_finish(_win_name_field.text))
 	entry_row.add_child(_win_name_field)
-	_win_save_btn = Ui.button("SAVE WIN", 16, true, 170)
+	_win_save_btn = Ui.button(save_text, 15, true, 170)
 	_win_save_btn.custom_minimum_size = Vector2(170, 42)
-	_win_save_btn.pressed.connect(func() -> void: _record_win(_win_name_field.text))
+	_win_save_btn.pressed.connect(func() -> void:
+		if _win_name_field != null:
+			_record_finish(_win_name_field.text))
 	entry_row.add_child(_win_save_btn)
 
 	_win_status = Ui.wrapped("", 13, Ui.MUTED)
 	_win_status.visible = false
-	box.add_child(_win_status)
-
-	box.add_child(Ui.spacer(4))
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 10)
-	box.add_child(actions)
-	var retry := Ui.button("PLAY AGAIN", 18, false, 220)
-	retry.custom_minimum_size = Vector2(220, 46)
-	retry.pressed.connect(func() -> void: get_tree().reload_current_scene())
-	actions.add_child(retry)
-	var menu := Ui.button("MAIN MENU", 18, false, 220)
-	menu.custom_minimum_size = Vector2(220, 46)
-	menu.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
-	actions.add_child(menu)
-
-	_win_name_field.grab_focus()
+	parent.add_child(_win_status)
 
 
+## Stores the finished run under the chosen name. Kept under its original name
+## for the victory-screen tests; game over and victory share this path.
 func _record_win(chosen: String) -> void:
-	if _win_recorded or state != "won":
+	_record_finish(chosen)
+
+
+func _record_finish(chosen: String) -> void:
+	if _win_recorded or not (state == "won" or state == "over") or _win_result.is_empty():
 		return
 	var clean := chosen.strip_edges()
 	if clean.is_empty():
 		if _win_status != null:
 			_win_status.visible = true
-			_win_status.text = "Type a name first — the win is not saved until a name is chosen."
+			_win_status.text = "Type a name first — the run is not saved until a name is chosen."
 			_win_status.add_theme_color_override("font_color", Ui.BAD)
 		if _win_name_field != null:
 			_win_name_field.grab_focus()
 		return
 	var report := SaveManager.record_game(_win_result, clean)
-	if not bool(report.get("recorded", false)):
+	if not bool(report.get("accepted", false)):
 		if _win_status != null:
 			_win_status.visible = true
 			_win_status.text = "This result could not be recorded (failed the local sanity check)."
@@ -1609,8 +1648,33 @@ func _record_win(chosen: String) -> void:
 		_win_name_section.visible = false
 	if _win_status != null:
 		_win_status.visible = true
-		_win_status.add_theme_color_override("font_color", Ui.GOOD)
-		_win_status.text = "Saved to the local leaderboard as %s." % str(entry.get("name", clean))
+		if bool(report.get("recorded", false)):
+			_win_status.add_theme_color_override("font_color", Ui.GOOD)
+			var saved_as := str(entry.get("name", clean))
+			var text := "Saved to the local leaderboard as %s." % saved_as
+			var evicted := str(report.get("evicted_name", ""))
+			if not evicted.is_empty() and evicted != saved_as:
+				text += " Name list is full (%d) — oldest name \"%s\" was replaced." % [SaveManager.MAX_NAMES, evicted]
+			_win_status.text = text
+		else:
+			_win_status.add_theme_color_override("font_color", Ui.MUTED)
+			_win_status.text = "No score to record for this run."
+
+
+## Leaving the finish overlay without pressing SAVE still keeps the run: it is
+## stored under the name in the field (or the current player name if blank).
+func _leave_finish(retry: bool) -> void:
+	if not _win_recorded and not _win_result.is_empty() and (state == "won" or state == "over"):
+		var fallback := ""
+		if _win_name_field != null:
+			fallback = _win_name_field.text.strip_edges()
+		if fallback.is_empty():
+			fallback = SaveManager.player_name()
+		_record_finish(fallback)
+	if retry:
+		get_tree().reload_current_scene()
+	else:
+		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 
 # --------------------------------------------------------------- milestones
 

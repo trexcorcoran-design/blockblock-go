@@ -313,9 +313,23 @@ func _test_champions_game() -> void:
 
 	_check(game.state == "over", "game over state reached")
 	_check(game._overlay.visible, "game over overlay visible")
+	_check(game._win_name_field != null and game._win_name_section != null,
+		"game over overlay offers a leaderboard name choice")
+	_check(SaveManager.stats()["games"] == fresh, "run waits for a name before it is stored")
+	game._record_finish("   ")
+	await _frames(1)
+	_check(not game._win_recorded, "blank name does not record a finished run")
+	game._record_finish("Champ Tester")
+	await _frames(1)
+	_check(game._win_recorded, "finished run is recorded once a name is chosen")
 	_check(SaveManager.stats()["games"] == fresh + 1, "finished game recorded in stats")
 	var lb := SaveManager.leaderboard_for("champions")
 	_check(lb.size() > 0, "run appears on the champions leaderboard")
+	var found_champ := false
+	for e in lb:
+		if str(e.get("name", "")) == "Champ Tester":
+			found_champ = true
+	_check(found_champ, "game over run is stored under the chosen name")
 	_check(SaveManager.data.has("milestones"), "milestone storage present")
 
 	game.queue_free()
@@ -626,6 +640,81 @@ func _test_win_leaderboard() -> void:
 			listed = true
 	_check(listed, "leaderboard screen lists the win by its chosen name")
 	screen.queue_free()
+	await _frames(2)
+
+	# Finishing any run (not only a win) offers a name; the roster of saved
+	# names is capped at 8 and a new name at the cap replaces the oldest.
+	var game2 = await _spawn_game("champions")
+	if not game2 is GameScreen:
+		_check(false, "champions game for finish-name test")
+		return
+	for i in range(SaveManager.MAX_NAMES + 3):
+		SaveManager.remember_name("Roster %d" % (i + 1))
+	# 11 names were added, so the roster now holds Roster 11 down to Roster 4.
+	game2.score = 512
+	game2.lines = 5
+	game2.level = 1
+	game2._game_over()
+	await _frames(2)
+	_check(game2.state == "over" and game2._win_name_field != null,
+		"game over overlay asks which name goes on the leaderboard")
+	var quick_buttons: Array = []
+	for b in game2._win_name_section.find_children("*", "Button", true, false):
+		if str(b.text).begins_with("Roster "):
+			quick_buttons.append(b)
+	_check(quick_buttons.size() == SaveManager.MAX_NAMES, "finish overlay offers at most 8 saved names")
+	_check(SaveManager.known_names().size() == SaveManager.MAX_NAMES, "saved name roster stays capped at 8")
+	var before_finish := SaveManager.leaderboard_for("champions").size()
+	# Picking a saved name records the run under it in one click.
+	var picked_button: Button = null
+	for b in quick_buttons:
+		if str(b.text) == "Roster 9":
+			picked_button = b
+	_check(picked_button != null, "finish overlay lists a saved name to pick")
+	if picked_button != null:
+		picked_button.pressed.emit()
+	await _frames(1)
+	_check(game2._win_recorded, "picking a saved name records the run")
+	var lb_pick := SaveManager.leaderboard_for("champions")
+	_check(lb_pick.size() == before_finish + 1, "picked-name run appended to the champions board")
+	var found_pick := false
+	for e in lb_pick:
+		if str(e.get("name", "")) == "Roster 9":
+			found_pick = true
+	_check(found_pick, "finished run is stored under the picked saved name")
+	_check(not game2._win_name_section.visible and game2._win_status != null
+		and game2._win_status.text.contains("Roster 9"),
+		"status line confirms the picked name")
+	game2.queue_free()
+	await _frames(2)
+
+	# Typing a new name when 8 names are already saved replaces the oldest.
+	var game3 = await _spawn_game("champions")
+	if not game3 is GameScreen:
+		_check(false, "champions game for new-name test")
+		return
+	game3.score = 640
+	game3.lines = 6
+	game3.level = 1
+	game3._game_over()
+	await _frames(2)
+	var oldest: String = SaveManager.known_names()[SaveManager.MAX_NAMES - 1]
+	var before_new := SaveManager.leaderboard_for("champions").size()
+	game3._record_finish("Ninth Name")
+	await _frames(1)
+	_check(game3._win_recorded, "game over run is recorded under a new name")
+	var lb2 := SaveManager.leaderboard_for("champions")
+	_check(lb2.size() == before_new + 1, "new-name run appended to the champions board")
+	var found_ninth := false
+	for e in lb2:
+		if str(e.get("name", "")) == "Ninth Name":
+			found_ninth = true
+	_check(found_ninth, "new name is attached to the finished run")
+	_check(SaveManager.known_names().has("Ninth Name") and not SaveManager.known_names().has(oldest),
+		"new name replaces the oldest when 8 names are saved")
+	_check(game3._win_status != null and game3._win_status.text.contains(oldest),
+		"status line explains which name was replaced")
+	game3.queue_free()
 	await _frames(2)
 
 

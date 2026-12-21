@@ -25,7 +25,7 @@ func _build_background() -> void:
 	var falling := FallingBg.new()
 	falling.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(falling)
-	falling.populate(14)
+	falling.populate(10)
 	if not bool(SaveManager.setting("effects", true)):
 		falling.speed_scale = 0.0
 

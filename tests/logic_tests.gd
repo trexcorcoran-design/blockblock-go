@@ -24,6 +24,7 @@ func _initialize() -> void:
 	_test_ruleset()
 	_test_versions()
 	_test_branding_modes_and_migration()
+	_test_leaderboard_names()
 	print("=== %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -248,7 +249,7 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.2.0" and Branding.VERSION_TAG == "v1.2.0", "version is 1.2.0")
+	_check(Branding.VERSION == "1.2.1" and Branding.VERSION_TAG == "v1.2.1", "version is 1.2.1")
 	_check(Branding.MODES == ["champions", "classic", "impossible"], "three playable modes in menu order")
 	_check(Branding.mode_name("impossible") == "Impossible Edition", "impossible mode has a display name")
 	_check(Branding.mode_short("impossible") == "IMPOSSIBLE", "impossible mode has a short label")
@@ -335,4 +336,44 @@ func _test_branding_modes_and_migration() -> void:
 	manager._migrate()
 	_check(str(manager.data["settings"]["output_device"]) == "Default",
 		"a blank output device falls back to Default")
+	manager.free()
+
+
+# ------------------------------------------------------- leaderboard names
+
+func _test_leaderboard_names() -> void:
+	print("\n[leaderboard names]")
+	var manager = load("res://scripts/autoload/save_manager.gd").new()
+	manager.data = manager._default_data()
+	_check(manager.MAX_NAMES == 8, "leaderboard keeps at most 8 names")
+	var evicted := ""
+	for i in range(10):
+		evicted = manager.remember_name("NAME %d" % (i + 1))
+	_check(manager.known_names().size() == 8, "name roster is capped at 8")
+	_check(manager.known_names()[0] == "NAME 10", "newest name is first")
+	_check(manager.known_names().has("NAME 3") and not manager.known_names().has("NAME 1"),
+		"oldest names are replaced first")
+	_check(evicted == "NAME 2", "remember_name reports the replaced oldest name")
+	var evicted_again: String = manager.remember_name("NAME 5")
+	_check(evicted_again == "" and manager.known_names().size() == 8
+		and manager.known_names()[0] == "NAME 5",
+		"reusing a saved name moves it to the front without dropping another name")
+	_check(manager.known_names().size() <= manager.MAX_NAMES,
+		"known_names never offers more than 8 names")
+	# Old saves could store more than 8 names; migration keeps the newest 8.
+	var old: Dictionary = manager._default_data()
+	var many: Array = []
+	for i in range(12):
+		many.append("OLD %d" % (i + 1))
+	old["player"]["names"] = many
+	manager.data = old
+	manager._migrate()
+	var migrated: Array = manager.data["player"]["names"]
+	_check(migrated.size() == 8 and str(migrated[0]) == "OLD 1" and str(migrated[7]) == "OLD 8",
+		"migration keeps the newest 8 names from older saves")
+	old["player"]["names"] = "not a list"
+	manager.data = old
+	manager._migrate()
+	_check(manager.data["player"]["names"] is Array and manager.data["player"]["names"].is_empty(),
+		"broken names data falls back to an empty list")
 	manager.free()

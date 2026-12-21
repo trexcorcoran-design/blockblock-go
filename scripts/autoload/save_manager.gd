@@ -10,6 +10,9 @@ const SAVE_PATH := "user://tetris_champions_save.json"
 const SAVE_VERSION := 1
 const MAX_LEADERBOARD := 100
 const MAX_NAME_LENGTH := 16
+## Maximum number of saved leaderboard names the player can pick between when a
+## run finishes (oldest name is replaced when a new one is added at the cap).
+const MAX_NAMES := 8
 
 ## Places that play music, each with three on-theme tracks to pick from.
 const MUSIC_CONTEXTS := ["menu", "champions", "classic", "impossible"]
@@ -196,8 +199,18 @@ func _migrate() -> void:
 			entry["mode"] = "classic"
 	if not data.get("player", {}).has("player_id"):
 		data["player"]["player_id"] = ""
-	if not data.get("player", {}).has("names"):
-		data["player"]["names"] = []
+	# Leaderboard names are a roster of at most MAX_NAMES (newest first).
+	# Older saves could hold more, so keep the newest clean names only.
+	var raw_names: Variant = data["player"].get("names", [])
+	var kept_names: Array = []
+	if typeof(raw_names) == TYPE_ARRAY:
+		for raw in raw_names:
+			var clean := _clean_name(str(raw))
+			if not clean.is_empty() and not kept_names.has(clean):
+				kept_names.append(clean)
+			if kept_names.size() >= MAX_NAMES:
+				break
+	data["player"]["names"] = kept_names
 	# Music used to be a single style ("auto" / "calm" / "intense"). It is now
 	# a per-place track choice; old style keys are dropped and every place gets
 	# a valid index (0 = the default track for that place).
@@ -261,8 +274,9 @@ func set_player_name(name: String) -> void:
 	save()
 
 
-## Names the player has used on the local leaderboard, newest first. The
-## current display name is always included so the win screen can offer it.
+## Names the player can pick between on the finish screen, newest first.
+## Holds at most MAX_NAMES names. The current display name is offered too while
+## there is room, so it is always one click away.
 func known_names() -> Array[String]:
 	var out: Array[String] = []
 	for raw in data.get("player", {}).get("names", []):
@@ -270,16 +284,20 @@ func known_names() -> Array[String]:
 		if not clean.is_empty() and not out.has(clean):
 			out.append(clean)
 	var current := player_name()
-	if not current.is_empty() and not out.has(current):
+	if not current.is_empty() and not out.has(current) and out.size() < MAX_NAMES:
 		out.push_front(current)
+	if out.size() > MAX_NAMES:
+		out.resize(MAX_NAMES)
 	return out
 
 
-## Remembers a name for the win screen's quick-pick list.
-func remember_name(name: String) -> void:
+## Remembers a name for the finish screen's quick-pick list. Keeps at most
+## MAX_NAMES names, newest first. Returns the oldest name that was pushed out
+## to make room for a new one ("" when nothing was replaced).
+func remember_name(name: String) -> String:
 	var clean := _clean_name(name)
 	if clean.is_empty():
-		return
+		return ""
 	var names: Array = data.get("player", {}).get("names", [])
 	var kept: Array = []
 	for raw in names:
@@ -287,13 +305,15 @@ func remember_name(name: String) -> void:
 		if not old.is_empty() and old != clean and not kept.has(old):
 			kept.append(old)
 	kept.push_front(clean)
-	while kept.size() > 12:
-		kept.pop_back()
+	var evicted := ""
+	while kept.size() > MAX_NAMES:
+		evicted = str(kept.pop_back())
 	data["player"]["names"] = kept
+	return evicted
 
 
 ## Changes the name attached to one stored run, used when the player picks a
-## different name on the victory screen.
+## different name for a run already on the leaderboard.
 func rename_entry(sync_id: String, name: String) -> bool:
 	var clean := _clean_name(name)
 	if clean.is_empty() or sync_id.is_empty():
@@ -513,9 +533,8 @@ func mark_milestone(id: String) -> void:
 
 
 ## Validates and records a finished game. Returns a small report used by the
-## game-over screen. Entries are recorded automatically — no manual submit.
-## A name override is used by the victory screen, where the player may choose
-## an existing name or type a new one before the run is stored.
+## finish screen (game over or victory), where the player chooses which saved
+## name — or new name — the run is stored under.
 func record_game(result: Dictionary, name_override := "") -> Dictionary:
 	var bytes := Crypto.new().generate_random_bytes(8)
 	var entry_name := _clean_name(name_override)
@@ -548,6 +567,7 @@ func record_game(result: Dictionary, name_override := "") -> Dictionary:
 		"new_best_score": false,
 		"new_best_level": false,
 		"new_longest": false,
+		"evicted_name": "",
 	}
 
 	var s := stats()
@@ -583,7 +603,7 @@ func record_game(result: Dictionary, name_override := "") -> Dictionary:
 		data["leaderboard"].append(entry)
 		data["leaderboard"] = _clean_leaderboard(data["leaderboard"])
 		report["recorded"] = true
-		remember_name(entry_name)
+		report["evicted_name"] = remember_name(entry_name)
 		save()
 	else:
 		save()

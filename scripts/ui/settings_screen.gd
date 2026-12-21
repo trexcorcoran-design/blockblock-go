@@ -45,14 +45,15 @@ func _build_content() -> void:
 	left.add_child(name_panel)
 	var name_box := Ui.vbox(6)
 	name_panel.add_child(name_box)
-	name_box.add_child(Ui.label("PLAYER NAME", 14, Ui.MUTED))
+	name_box.add_child(Ui.section("PLAYER NAME", 14))
 	var name_edit := LineEdit.new()
 	name_edit.text = SaveManager.player_name()
 	name_edit.max_length = SaveManager.MAX_NAME_LENGTH
 	name_edit.custom_minimum_size = Vector2(0, 40)
 	name_edit.add_theme_font_size_override("font_size", 16)
-	name_edit.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 10))
-	name_edit.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 10))
+	name_edit.add_theme_color_override("font_color", Ui.TEXT)
+	name_edit.add_theme_stylebox_override("normal", Ui.field_style(false))
+	name_edit.add_theme_stylebox_override("focus", Ui.field_style(true))
 	name_edit.text_submitted.connect(func(t: String) -> void: SaveManager.set_player_name(t))
 	name_edit.focus_exited.connect(func() -> void: SaveManager.set_player_name(name_edit.text))
 	name_box.add_child(name_edit)
@@ -62,12 +63,12 @@ func _build_content() -> void:
 	left.add_child(audio_panel)
 	var audio_box := Ui.vbox(8)
 	audio_panel.add_child(audio_box)
-	audio_box.add_child(Ui.label("AUDIO", 14, Ui.MUTED))
+	audio_box.add_child(Ui.section("AUDIO", 14))
 	_slider(audio_box, "Music volume", "music")
 	_slider(audio_box, "Sound effects volume", "sfx")
 	_output_device_row(audio_box)
 
-	var music_heading := Ui.label("MUSIC — PICK A TRACK FOR EACH PLACE", 14, Ui.MUTED)
+	var music_heading := Ui.section("MUSIC — PICK A TRACK FOR EACH PLACE", 14)
 	audio_box.add_child(music_heading)
 	for context in SaveManager.MUSIC_CONTEXTS:
 		_music_row(audio_box, context)
@@ -89,7 +90,7 @@ func _build_content() -> void:
 	left.add_child(visual_panel)
 	var visual_box := Ui.vbox(8)
 	visual_panel.add_child(visual_box)
-	visual_box.add_child(Ui.label("VISUAL EFFECTS", 14, Ui.MUTED))
+	visual_box.add_child(Ui.section("VISUAL EFFECTS", 14))
 	_toggle(visual_box, "Background animation", "effects")
 
 	# ---------------------------------------------------------- display
@@ -97,7 +98,7 @@ func _build_content() -> void:
 	right.add_child(display_panel)
 	var display_box := Ui.vbox(8)
 	display_panel.add_child(display_box)
-	display_box.add_child(Ui.label("DISPLAY", 14, Ui.MUTED))
+	display_box.add_child(Ui.section("DISPLAY", 14))
 
 	_toggle(display_box, "Fullscreen", "fullscreen")
 	var fullscreen_toggle := display_box.get_child(display_box.get_child_count() - 1)
@@ -114,9 +115,10 @@ func _build_content() -> void:
 	var res_options := OptionButton.new()
 	res_options.custom_minimum_size = Vector2(180, 38)
 	res_options.add_theme_font_size_override("font_size", 15)
-	res_options.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 8))
-	res_options.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.1), 1, 8))
-	res_options.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 8))
+	res_options.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
+	res_options.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
+	res_options.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
+	res_options.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
 	var current: Array = SaveManager.setting("resolution", [1280, 720])
 	for i in range(SaveManager.RESOLUTIONS.size()):
 		var r: Vector2i = SaveManager.RESOLUTIONS[i]
@@ -136,7 +138,7 @@ func _build_content() -> void:
 	right.add_child(controls_panel)
 	var controls_box := Ui.vbox(6)
 	controls_panel.add_child(controls_box)
-	controls_box.add_child(Ui.label("CONTROLS", 14, Ui.MUTED))
+	controls_box.add_child(Ui.section("CONTROLS", 14))
 
 	var touch_row := HBoxContainer.new()
 	touch_row.add_theme_constant_override("separation", 12)
@@ -147,9 +149,10 @@ func _build_content() -> void:
 	var touch_opt := OptionButton.new()
 	touch_opt.custom_minimum_size = Vector2(180, 36)
 	touch_opt.add_theme_font_size_override("font_size", 14)
-	touch_opt.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 8))
-	touch_opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.1), 1, 8))
-	touch_opt.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 8))
+	touch_opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
+	touch_opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
+	touch_opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
+	touch_opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
 	var touch_modes := ["auto", "touch", "keyboard"]
 	for i in range(touch_modes.size()):
 		touch_opt.add_item(["Auto (detect)", "Always on", "Off (keyboard)"][i], i)
@@ -206,11 +209,11 @@ func _music_row(parent: Container, context: String) -> void:
 	opt.add_theme_font_size_override("font_size", 13)
 	opt.clip_text = true
 	opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	opt.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 8))
-	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.1), 1, 8))
-	opt.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 8))
+	opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
+	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
+	opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
 	opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
-	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.12), 1, 8))
+	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.14), 1, 8))
 	for i in range(Audio.track_count(context)):
 		opt.add_item(Audio.track_display(context, i), i)
 	opt.select(Audio.selected_index(context))
@@ -246,11 +249,11 @@ func _output_device_row(parent: Container) -> void:
 	opt.custom_minimum_size = Vector2(0, 36)
 	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	opt.add_theme_font_size_override("font_size", 13)
-	opt.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 8))
-	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.1), 1, 8))
-	opt.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 8))
+	opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
+	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
+	opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
 	opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
-	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.12), 1, 8))
+	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.14), 1, 8))
 	opt.tooltip_text = "Where the game sends its music and sound effects"
 	row.add_child(opt)
 	_output_device_option = opt

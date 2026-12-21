@@ -1,125 +1,85 @@
-# blockblockgo v1.2.0
+# blockblockgo v1.2.1
 
-Renamed to **blockblockgo**, added Impossible Edition, fixed soft-drop snapping,
-added twelve original music tracks with per-place choice and preview, and made
-winning runs feed a local name-selected leaderboard.
+A small polish update: clearer visuals, a leaderboard name choice after **every**
+finished run (win or game over), and a roster capped at eight saved names.
+Versioning now follows a simple rule: small fixes and edits bump the third digit
+(`1.2.0 → 1.2.1`); big updates and features bump the second (`1.2.x → 1.3.0`).
 
-## Game
+## What changed
+
+### Pick a leaderboard name after every run
+
+- **Every finished run now asks who goes on the local leaderboard** — game over
+  as well as victory. The run is not stored until a name is chosen.
+- **Pick an old name or make a new one.** Saved names appear as one-click
+  buttons: pressing one records the run under that name straight away. Or type
+  a new name in the field and press **SAVE SCORE** (or **SAVE WIN** on a
+  completed run).
+- **Up to 8 names are kept.** The roster starts with the newest name and shows
+  a counter such as `LEADERBOARD NAMES (5 / 8)` on the leaderboard and profile
+  screens. When all 8 slots are full, saving under a new name replaces the
+  oldest one and the confirmation line says which name was replaced.
+- Leaving the finish screen with RETRY, PLAY AGAIN or MAIN MENU still keeps the
+  run, stored under the name in the field (or your display name if the field is
+  blank).
+- Older saves that stored more names are trimmed to the newest 8 on load.
+- The leaderboard's RESULT column now reads `WIN` or `FINISHED` instead of the
+  ambiguous `LOCAL`.
+
+### Clearer visual style
+
+- Brighter secondary text and a dedicated sky-blue heading colour so section
+  titles, captions and values are easy to tell apart.
+- Panels, buttons and dropdowns now have crisp borders, with obvious hover,
+  pressed and keyboard-focus states. Text boxes light up with a bright outline
+  when focused.
+- Calmer background: fewer drifting tetromino silhouettes at lower opacity, so
+  the playfield and panels stand out.
+- Brighter playfield grid and frame so the stack, ghost piece and active piece
+  are easier to read.
+- Finish overlays (game over and victory) now scroll on short screens instead
+  of clipping the summary and name picker.
+
+### Versioning rule
+
+- Small fixes and edits bump the third number (patch): `1.2.0 → 1.2.1`.
+- Big updates and features bump the second number (minor): `1.2.x → 1.3.0`.
+- The Android `version/code` increases with every release so updates install
+  cleanly over older builds.
+
+## Everything in the game
 
 - **Champions Edition** — modern competitive falling-block play: SRS wall kicks,
   7-bag randomiser, hold, deep next queue, ghost piece, lock delay, T-spins,
   back-to-back bonuses, combos and no level ceiling. Win goal: 150 lines.
 - **Classic Edition** — this project's own fixed-gravity mode: 10 × 20 field,
   one preview, no hold, no hard drop, no wall kicks, classic scoring and a fixed
-  gravity table. Original art, palette and effects; not a recreation of a
-  commercial release. Win goal: 150 lines.
-- **Impossible Edition (new)** — modern rules with brutal tuning: gravity starts
-  at 0.10 s per row (about ten times faster than Champions) and reaches a 16 ms
+  gravity table. Original art, palette and effects. Win goal: 150 lines.
+- **Impossible Edition** — gravity starts at 0.10 s per row and reaches a 16 ms
   floor, lock delay is 0.12 s with only 4 lock resets, and every 10 s after a
   14 s grace period a garbage row with one or two holes rises from the bottom.
-  Pressing Down (or S) in Impossible Edition hard-drops the piece straight to
-  the floor instead of soft-dropping. Win goal: 50 lines.
+  Down (or S) snaps the piece straight to the floor. Win goal: 50 lines.
 - Shared menu, saves, statistics, milestones, local leaderboards and credits.
-- Existing players keep their settings and records: the save file name is
-  unchanged, and old `original` mode entries migrate to `classic`.
+  Existing players keep their settings and records.
 
-## Fixes
+## Music and platforms
 
-- **Soft drop no longer teleports pieces.** Accumulated gravity time is capped
-  at the current interval and reset when soft drop is pressed or released, so
-  switching from slow gravity to the 0.033 s soft-drop step moves the piece
-  predictably, one row at a time.
-- **Audio output routing.** Settings → Audio now has an **Output device** picker
-  (System default plus every output the system reports, such as speakers or
-  headphones) and a **TEST SOUND** chime. Picking a device saves the choice,
-  routes music and effects there immediately and plays the chime so it is clear
-  where the sound went. A saved device that is unplugged falls back to the
-  system default. This helps when Windows sends the game to a different output
-  endpoint than the one you are listening to, or when the app is muted in the
-  Windows Volume Mixer.
-- **Pieces no longer snap from mid-air moves.** Lock resets are only spent
-  while the piece is grounded, are restored whenever it descends to a new row,
-  and each piece spawns with a fresh lock timer and reset count. The lock delay
-  is per mode (0.5 s Champions, 0.12 s Impossible).
-
-## Winning runs and local leaderboard
-
-- Reaching a mode's win goal ends the run with a **RUN COMPLETE!** screen.
-- On victory the player chooses the name for the local leaderboard: pick any
-  previously used name or type a new one. Blank names are rejected; the win is
-  recorded once.
-- Names used are remembered (up to 12) and offered as quick-pick buttons on the
-  next victory and on the leaderboard screen.
-- The leaderboard is now strictly local, with tabs for Champions, Classic and
-  Impossible. Entries remember whether the run was a win. The Game Jolt online
-  tab and sign-in UI have been removed; nothing is uploaded.
-
-## Music
-
-- **New original soundtrack**, twelve tracks rendered from scratch by
-  `tools/make_music.py`. Every place that plays music has three on-theme
-  tracks to choose from, and each track has its own tempo, groove, structure
-  and instrument palette:
-  - **Home menu** (calm lounge) — *Afterglow Arcade* (88 BPM synthwave lounge,
-    default), *Neon Dusk* (104 BPM swung electro-funk with electric-piano
-    comping) and *Midnight Drive* (108 BPM 6/8 night-cruise ballad with strings
-    and a glassy lead).
-  - **Champions Edition** (pumped-up arcade) — *Afterglow Overdrive* (132 BPM
-    menu-theme remix, default), *Turbo Stack* (140 BPM heroic synth-brass
-    anthem with galloping bass) and *Hyper Current* (144 BPM chiptune-pulse
-    lead over broken synth-funk).
-  - **Classic Edition** (pure 8-bit, pulse/triangle/noise only) — *Pixel
-    Circuit* (150 BPM platformer run, default), *Cartridge Quest* (126 BPM
-    3/4 waltz with grace notes and chip echo) and *Bit Runner* (172 BPM D minor
-    sprint with rapid chord-roll arpeggios).
-  - **Impossible Edition** (fast distorted darksynth only) — *Overdrive*
-    (168 BPM four-on-the-floor, default), *Meltdown* (176 BPM acid electro with
-    a resonant 303-style bassline and wailing siren) and *Terminal Velocity*
-    (186 BPM breakbeat drum-and-bass with a wobbling reese bass and a 3+3+2
-    riff).
-- **Settings → Audio** lets the player pick a track for each place
-  independently. Picking an option saves it and previews it straight away; a
-  ▶ button beside each picker replays or stops that place's choice. Previews
-  end automatically after a few seconds and return to the current screen's
-  music.
-- Saves that used the old single Auto/Calm/Intense style setting are migrated
-  to the default track for every place.
-- Sound effects remain synthesised at runtime.
-
-## Platforms
-
-- **Impossible Edition controls:** Down (or S, or the single-arrow touch button)
-  now snaps the piece straight down and locks it, matching hard drop. Champions
-  keeps its one-row-at-a-time soft drop; Classic is unchanged.
-- **Mouse-testable touch controls:** the on-screen Android layout responds to
-  mouse clicks and drags, so it can be tried on desktop via Settings → Controls
-  → On-screen controls → Always on.
-- **Windows** standalone build.
-- **Android** APK (same rules and version; on-screen controls appear
-  automatically, portrait and landscape, installable outside Google Play).
-  Hold and hard-drop touch buttons now appear in both Champions and Impossible.
-  The release APK targets 64-bit ARM (`arm64-v8a`) and ships its own launcher
-  icons (legacy, adaptive and themed).
-- Keyboard, controller and on-screen controls; rebindable bindings.
+- Twelve original tracks rendered from scratch by `tools/make_music.py`, three
+  per place (Home, Champions, Classic, Impossible), picked independently in
+  Settings → Audio with a ▶ preview button beside each picker.
+- **Windows** standalone build and **Android** APK (64-bit ARM, on-screen
+  controls for portrait and landscape, mouse-testable on desktop via
+  Settings → Controls → On-screen controls → Always on).
+- Keyboard, controller and on-screen controls; all bindings rebindable.
 
 ## Updates
 
-- Checks the latest GitHub release at startup (silently) or on demand.
-- Shows version, notes and package size; downloads only with consent.
-- Verifies the SHA-256 digest published by GitHub for the asset.
-- Never overwrites saves or settings. Reads releases from
-  `trexcorcoran-design/blockblock-go`; each release carries the Windows zip, the
-  Android APK and `SHA256SUMS.txt`.
-
-## Not included (deliberate)
-
-- Online leaderboards (Game Jolt): scrapped from the UI; local leaderboard is
-  the one players see.
-- Automated knockout tournaments and permanent per-win trophies: deferred.
-  Game Jolt's data store cannot run scheduled server-side logic or provide
-  trusted writes, so a truthful tournament system needs a different decision
-  and service. The profile screen states this rather than showing a fake
-  trophy count.
+- Checks the latest GitHub release at startup (silently) or on demand, shows
+  version, notes and package size, downloads only with consent, and verifies
+  the SHA-256 digest published by GitHub for the asset.
+- Never overwrites saves or settings. Releases come from
+  `trexcorcoran-design/blockblock-go` and carry the Windows zip, the Android
+  APK and `SHA256SUMS.txt`.
 
 ## Checksums
 

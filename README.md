@@ -23,16 +23,18 @@ educational content, kept separate from the rules.
 
 ## Winning runs and the local leaderboard
 
-Every finished game is stored on this device in
+Every finished run is stored on this device in
 `user://tetris_champions_save.json` (the legacy file name is kept so upgrading
 players keep their settings and records; because renaming the title changes
-Godot's per-title user folder, the newest legacy save from a previous title
+Godot's per-user data folder, the newest legacy save from a previous title
 folder is copied over automatically on first run when the current folder has no
-save yet). Reaching a mode's win goal ends the
-run with a victory screen: the player picks a name they have used before or
-types a new one, and that name is attached to the winning run on the local
-leaderboard. The leaderboard screen has separate local tabs for Champions,
-Classic and Impossible — everything is local, nothing is uploaded.
+save yet). When a run ends — game over or a completed line goal — the finish
+screen asks who goes on the local leaderboard: pick one of the saved names
+(up to 8 are kept; a single click records the run under that name) or type a
+new name and press **SAVE SCORE** / **SAVE WIN**. When all 8 slots are full, a
+new name replaces the oldest one. The leaderboard screen has separate local
+tabs for Champions, Classic and Impossible — everything is local, nothing is
+uploaded.
 
 ## Running
 
@@ -153,6 +155,11 @@ window title, credits and footers consistent. The current public name is
 **blockblockgo**, kept "for now" and easy to change again in one place (plus
 the window/export configuration in `project.godot` and `export_presets.cfg`).
 
+Versions use `MAJOR.MINOR.PATCH` (for example `1.2.1`). Small fixes, text edits
+and visual tweaks bump the third digit (`1.2.0 → 1.2.1`); big updates and new
+features bump the second (`1.2.x → 1.3.0`). The full bump checklist lives in
+[docs/PUBLISHING.md](docs/PUBLISHING.md).
+
 ## Tests
 
 ```text
@@ -165,8 +172,8 @@ godot --headless --path . res://tests/scene_smoke.tscn
   save migration.
 - `scene_smoke.tscn` — boots every screen, drives real Champions, Classic and
   Impossible runs, checks the soft-drop cap and lock-reset rules, the Impossible
-  Down-to-snap hard drop and garbage rise, the victory name flow and local
-  leaderboard, per-mode music switching, touch and mouse controls and
+  Down-to-snap hard drop and garbage rise, the finish-screen name picker and
+  local leaderboard, per-mode music switching, touch and mouse controls and
   save/record behaviour.
 
 Visual QA helper (writes PNGs to `user://`):

@@ -5,7 +5,7 @@ extends Screen
 ##
 ## Everything here is local. There is no online submission from this screen and
 ## nothing is uploaded; each mode has its own tab (Champions, Classic and
-## Impossible) and every finished run lands on its tab automatically.
+## Impossible); each finished run lands on its tab once its name is chosen.
 
 var _tab := "champions"
 
@@ -22,7 +22,8 @@ func _build_content() -> void:
 
 	var status := Ui.wrapped(
 		"Local leaderboards — every score below is stored on this device only. "
-		+ "Reach a mode's line goal to win a run and put your name on the board.",
+		+ "Finish a run and choose the name it goes on the board under: pick a saved name "
+		+ "(up to %d are kept) or type a new one. Reach a mode's line goal to win a run." % SaveManager.MAX_NAMES,
 		14, Ui.MUTED)
 	status.custom_minimum_size = Vector2(900, 0)
 	content.add_child(status)
@@ -31,14 +32,15 @@ func _build_content() -> void:
 	var name_row := HBoxContainer.new()
 	name_row.add_theme_constant_override("separation", 10)
 	content.add_child(name_row)
-	name_row.add_child(Ui.label("PLAYER NAME", 15, Ui.MUTED))
+	name_row.add_child(Ui.label("PLAYER NAME", 15, Ui.SECTION))
 	_name_field = LineEdit.new()
 	_name_field.text = SaveManager.player_name()
 	_name_field.max_length = SaveManager.MAX_NAME_LENGTH
 	_name_field.custom_minimum_size = Vector2(240, 40)
 	_name_field.add_theme_font_size_override("font_size", 16)
-	_name_field.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 10))
-	_name_field.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 10))
+	_name_field.add_theme_color_override("font_color", Ui.TEXT)
+	_name_field.add_theme_stylebox_override("normal", Ui.field_style(false))
+	_name_field.add_theme_stylebox_override("focus", Ui.field_style(true))
 	name_row.add_child(_name_field)
 	var save_name := Ui.button("SAVE", 15, false, 100)
 	save_name.custom_minimum_size = Vector2(100, 40)
@@ -120,12 +122,11 @@ func _refresh() -> void:
 	var entries := SaveManager.leaderboard_for(_tab)
 	if entries.is_empty():
 		_list_box.add_child(Ui.wrapped(
-			"No %s scores yet. Finish a game and you will appear here automatically — no manual submission. "
+			"No %s scores yet. Finish a run and choose a name — it will appear here straight away. "
 			% Branding.mode_name(_tab), 17, Ui.MUTED))
 		_list_box.add_child(Ui.spacer(6))
 		_list_box.add_child(Ui.wrapped(
-			"Win goal: reach %d lines to complete a run and choose the name that goes on the board."
-			% Branding.win_lines(_tab), 14, Ui.MUTED))
+			"Win goal: reach %d lines to complete a run." % Branding.win_lines(_tab), 14, Ui.MUTED))
 	else:
 		_list_box.add_child(_make_header())
 		var rank := 1
@@ -139,7 +140,7 @@ func _refresh() -> void:
 	_side_box.add_child(best_panel)
 	var best_box := Ui.vbox(6)
 	best_panel.add_child(best_box)
-	best_box.add_child(Ui.label("PERSONAL BEST — %s" % Branding.mode_short(_tab), 14, Ui.MUTED))
+	best_box.add_child(Ui.section("PERSONAL BEST — %s" % Branding.mode_short(_tab), 14))
 	var pb := SaveManager.personal_best(_tab)
 	Ui.stat_row(best_box, "Score", Ui.fmt(int(pb["score"])), Ui.GOLD)
 	Ui.stat_row(best_box, "Level", str(int(pb["level"])))
@@ -156,7 +157,7 @@ func _refresh() -> void:
 	_side_box.add_child(all_time_panel)
 	var all_time_box := Ui.vbox(6)
 	all_time_panel.add_child(all_time_box)
-	all_time_box.add_child(Ui.label("ALL-TIME RECORDS", 14, Ui.MUTED))
+	all_time_box.add_child(Ui.section("ALL-TIME RECORDS", 14))
 	var s := SaveManager.stats()
 	var best_any := 0
 	var best_any_mode := "—"
@@ -172,13 +173,13 @@ func _refresh() -> void:
 	Ui.stat_row(all_time_box, "Total games", str(int(s.get("games", 0))))
 	Ui.stat_row(all_time_box, "Total time", Ui.clock(float(s.get("time", 0.0))))
 
-	# Names quick-pick panel: reuse a name on the next win or just inspect.
+	# Names quick-pick panel: reuse a name on the next finish or just inspect.
 	var names_panel := Ui.panel()
 	_side_box.add_child(names_panel)
 	var names_box := Ui.vbox(6)
 	names_panel.add_child(names_box)
-	names_box.add_child(Ui.label("NAMES USED", 14, Ui.MUTED))
 	var known := SaveManager.known_names()
+	names_box.add_child(Ui.section("LEADERBOARD NAMES (%d / %d)" % [known.size(), SaveManager.MAX_NAMES], 14))
 	var flow := HFlowContainer.new()
 	flow.add_theme_constant_override("h_separation", 6)
 	flow.add_theme_constant_override("v_separation", 6)
@@ -192,8 +193,9 @@ func _refresh() -> void:
 		flow.add_child(chip)
 	names_box.add_child(flow)
 	var names_note := Ui.wrapped(
-		"Winning a run lets you pick one of these names or type a new one for the leaderboard entry.",
-		12, Ui.MUTED)
+		"Up to %d names are kept. Every finished run lets you pick one of these or type a new one; "
+		% SaveManager.MAX_NAMES
+		+ "when the list is full, a new name replaces the oldest.", 12, Ui.MUTED)
 	names_note.custom_minimum_size = Vector2(260, 0)
 	names_box.add_child(names_note)
 
@@ -202,18 +204,18 @@ func _refresh() -> void:
 
 func _make_header() -> Control:
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", Ui.style(Color(0, 0, 0, 0.25), 6, Color(0, 0, 0, 0), 0, 8))
+	panel.add_theme_stylebox_override("panel", Ui.style(Ui.PANEL_LIGHT, 6, Color(1, 1, 1, 0.08), 1, 8))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	panel.add_child(row)
-	row.add_child(_cell("#", 34, Ui.MUTED))
-	row.add_child(_cell("PLAYER", 150, Ui.MUTED))
-	row.add_child(_cell("SCORE", 110, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
-	row.add_child(_cell("LEVEL", 60, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
-	row.add_child(_cell("LINES", 60, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
-	row.add_child(_cell("TIME", 70, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
-	row.add_child(_cell("DATE", 100, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
-	row.add_child(_cell("RESULT", 80, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("#", 34, Ui.SECTION))
+	row.add_child(_cell("PLAYER", 150, Ui.SECTION))
+	row.add_child(_cell("SCORE", 110, Ui.SECTION, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("LEVEL", 60, Ui.SECTION, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("LINES", 60, Ui.SECTION, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("TIME", 70, Ui.SECTION, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("DATE", 100, Ui.SECTION, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("RESULT", 96, Ui.SECTION, HORIZONTAL_ALIGNMENT_RIGHT))
 	return panel
 
 
@@ -237,7 +239,7 @@ func _entry_row(rank: int, entry: Dictionary, player: String) -> Control:
 	row.add_child(_cell(Ui.clock(float(entry.get("duration", 0))), 70, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
 	row.add_child(_cell(str(entry.get("date", "")), 100, Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
 	var won := bool(entry.get("won", false))
-	row.add_child(_cell("WIN" if won else "LOCAL", 80, Ui.GOOD if won else Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
+	row.add_child(_cell("WIN" if won else "FINISHED", 96, Ui.GOOD if won else Ui.MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
 	return panel
 
 

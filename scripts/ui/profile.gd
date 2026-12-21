@@ -40,7 +40,7 @@ func _build_content() -> void:
 	left.add_child(recent_panel)
 	var recent_box := Ui.vbox(4)
 	recent_panel.add_child(recent_box)
-	recent_box.add_child(Ui.label("RECENT RESULTS", 14, Ui.MUTED))
+	recent_box.add_child(Ui.section("RECENT RESULTS", 14))
 	var recent := _recent_entries()
 	if recent.is_empty():
 		recent_box.add_child(Ui.wrapped(
@@ -96,13 +96,13 @@ func _build_identity(parent: Container) -> void:
 	parent.add_child(panel)
 	var box := Ui.vbox(6)
 	panel.add_child(box)
-	box.add_child(Ui.label("IDENTITY", 14, Ui.MUTED))
+	box.add_child(Ui.section("IDENTITY", 14))
 
 	box.add_child(Ui.label(SaveManager.player_name(), 30, Ui.TEXT))
 	box.add_child(Ui.label("Display name — used on local leaderboards", 14, Ui.MUTED))
 
 	box.add_child(Ui.spacer(6))
-	box.add_child(Ui.label("PERMANENT PLAYER ID", 11, Ui.MUTED))
+	box.add_child(Ui.section("PERMANENT PLAYER ID", 11))
 	var id_row := HBoxContainer.new()
 	id_row.add_theme_constant_override("separation", 8)
 	box.add_child(id_row)
@@ -126,21 +126,22 @@ func _build_identity(parent: Container) -> void:
 
 
 func _build_names(box: VBoxContainer) -> void:
-	box.add_child(Ui.label("NAMES USED", 11, Ui.MUTED))
 	var names := SaveManager.known_names()
+	box.add_child(Ui.section("LEADERBOARD NAMES (%d / %d)" % [names.size(), SaveManager.MAX_NAMES], 11))
 	if names.is_empty():
-		box.add_child(Ui.label("No names yet — finish a run to record one.", 13, Ui.MUTED))
+		box.add_child(Ui.label("No names yet — finish a run and choose one.", 13, Ui.MUTED))
 		return
 	var flow := HFlowContainer.new()
 	flow.add_theme_constant_override("h_separation", 6)
 	flow.add_theme_constant_override("v_separation", 6)
 	for n in names:
 		var chip := Ui.label(n, 13, Ui.ACCENT if n == SaveManager.player_name() else Ui.TEXT)
-		chip.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.08), 1, 8))
+		chip.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.14), 1, 8))
 		flow.add_child(chip)
 	box.add_child(flow)
 	box.add_child(Ui.wrapped(
-		"Every win asks which of these names (or a new one) goes on the local leaderboard. "
+		"Every finished run asks which of these names (or a new one) goes on the local leaderboard. "
+		+ "Up to %d names are kept; choosing a new one when full replaces the oldest. " % SaveManager.MAX_NAMES
 		+ "Nothing leaves this device — there is no online account or upload in this build.",
 		12, Ui.MUTED))
 
@@ -152,7 +153,7 @@ func _build_records(parent: Container) -> void:
 	parent.add_child(panel)
 	var box := Ui.vbox(6)
 	panel.add_child(box)
-	box.add_child(Ui.label("RECORDS", 14, Ui.MUTED))
+	box.add_child(Ui.section("RECORDS", 14))
 
 	for mode in Branding.MODES:
 		var best := SaveManager.personal_best(mode)

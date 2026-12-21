@@ -22,15 +22,33 @@ Game Jolt credentials (`scripts/net/gamejolt_config.gd`) are not needed: the
 online leaderboard was scrapped from the UI and the local leaderboard is the
 only one exposed. The legacy client remains dormant.
 
+### Versioning rule
+
+blockblockgo uses `MAJOR.MINOR.PATCH` versions (for example `1.2.1`):
+
+- **Patch — third digit** (`1.2.0 → 1.2.1`): small fixes, text edits, visual
+  tweaks and other minor polish. This is the default for everyday updates.
+- **Minor — second digit** (`1.2.x → 1.3.0`): big updates and new features,
+  such as a new edition, a new soundtrack or a new game system. Reset the patch
+  digit to `0` when the minor digit goes up.
+- **Major — first digit** (`1.x.y → 2.0.0`): reserved for a ground-up overhaul
+  or a change that breaks saves or compatibility.
+
 ### Version bump checklist
 
-Change the same version in all three places before tagging:
+Change the same version in all of these places before tagging:
 
 1. `scripts/core/branding.gd` — `VERSION`, `VERSION_TAG`
 2. `project.godot` — `config/version`
 3. `export_presets.cfg` — `application/file_version`,
    `application/product_version`, `version/name`, and `version/code` on Android
    (must increase for every published APK)
+4. `tests/logic_tests.gd` — the version check near the top of `_test_versions()`
+5. `RELEASE_NOTES.md` — heading and notes for the new version
+6. `README.md` — only if the version is mentioned explicitly
+
+Then run both headless test suites, rebuild with `tools\build_release.ps1`, and
+publish the new tag with matching asset names (see sections 3 and 4).
 
 ## 2. Android prerequisites (one-time, local only)
 
@@ -94,8 +112,8 @@ The script builds release exports, produces these assets with the exact names
 the in-game updater expects, and writes `SHA256SUMS.txt`:
 
 ```text
-blockblockgo-1.2.0-windows.zip
-blockblockgo-1.2.0-android.apk
+blockblockgo-1.2.1-windows.zip
+blockblockgo-1.2.1-android.apk
 SHA256SUMS.txt
 ```
 
@@ -113,21 +131,22 @@ With GitHub CLI signed in (`gh auth login`):
 
 ```powershell
 git push -u origin main
-git push origin v1.2.0
-gh release create v1.2.0 build\release\* --title "blockblockgo v1.2.0" --notes-file RELEASE_NOTES.md
+git push origin v1.2.1
+gh release create v1.2.1 build\release\* --title "blockblockgo v1.2.1" --notes-file RELEASE_NOTES.md
 ```
 
 Without GitHub CLI, push from a terminal or GitHub Desktop, then use the
 website:
 
-1. Push the `main` branch and the `v1.2.0` tag.
+1. Push the `main` branch and the `v1.2.1` tag.
 2. Open <https://github.com/trexcorcoran-design/blockblock-go/releases/new>.
-3. Pick the existing `v1.2.0` tag, set the title to `blockblockgo v1.2.0` and
+3. Pick the existing `v1.2.1` tag, set the title to `blockblockgo v1.2.1` and
    paste `RELEASE_NOTES.md` into the description.
-4. Attach `blockblockgo-1.2.0-windows.zip`, `blockblockgo-1.2.0-android.apk` and
+4. Attach `blockblockgo-1.2.1-windows.zip`, `blockblockgo-1.2.1-android.apk` and
    `SHA256SUMS.txt` from `build\release\`, then click **Publish release**.
 
-- Use a plain semantic version tag (`v1.2.0`).
+- Use a plain semantic version tag (`v1.2.1`), following the versioning rule
+  above.
 - Do not mark the release as a pre-release if it should be offered as an
   update; the checker reads `/releases/latest`.
 - GitHub Releases shows a SHA-256 digest for every uploaded asset; the updater

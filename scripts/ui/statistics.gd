@@ -14,8 +14,8 @@ func _build_content() -> void:
 
 	if games == 0:
 		var empty := Ui.wrapped(
-			"No games recorded yet. Every finished game is saved automatically — "
-			+ "statistics, personal bests and leaderboard entries all appear here without any manual submission.",
+			"No games recorded yet. Finish a run and choose a name for it on the finish screen — "
+			+ "statistics, personal bests and leaderboard entries all appear here straight away.",
 			17, Ui.MUTED)
 		empty.custom_minimum_size = Vector2(760, 0)
 		content.add_child(empty)

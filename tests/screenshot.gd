@@ -60,12 +60,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.2.0"
-	Updater.release_notes = "• Added Impossible Edition\n• Twelve original music tracks, pick per place\n• Soft drop and lock fixes\n• Local win leaderboard with name choice"
+	Updater.latest_version = "1.2.1"
+	Updater.release_notes = "• Clearer visual style\n• Pick a leaderboard name after every run\n• Up to 8 saved leaderboard names"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.2.0-windows.zip"
+	Updater.asset_name = "blockblockgo-1.2.1-windows.zip"
 	Updater.asset_size = 73400320
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.0-windows.zip"
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.1-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame
@@ -151,6 +151,31 @@ func _ready() -> void:
 	win_image.save_png("user://shot_win.png")
 	print("saved ", ProjectSettings.globalize_path("user://shot_win.png"))
 	win.queue_free()
+	await get_tree().process_frame
+
+	# Extra shot: the game-over overlay with the same leaderboard name picker.
+	GameScreen.start_mode = "champions"
+	SaveManager.data["player"]["names"] = ["PLAYER", "ACE", "NOVA", "KAI", "RHEA", "IRIS"]
+	var over := imp_scene.instantiate()
+	get_tree().root.add_child(over)
+	for _i in range(10):
+		await get_tree().process_frame
+	over.set_physics_process(false)
+	over.score = 18450
+	over.level = 4
+	over.lines = 41
+	over.elapsed = 263.0
+	over.pieces = 174
+	over.tetrises = 2
+	over.tspins = 1
+	over._game_over()
+	for _i in range(6):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var over_image := get_viewport().get_texture().get_image()
+	over_image.save_png("user://shot_gameover.png")
+	print("saved ", ProjectSettings.globalize_path("user://shot_gameover.png"))
+	over.queue_free()
 	await get_tree().process_frame
 
 	get_tree().quit()

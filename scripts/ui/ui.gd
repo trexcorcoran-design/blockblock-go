@@ -11,7 +11,8 @@ const PANEL := Color("131b2e")
 const PANEL_LIGHT := Color("1b2740")
 const PANEL_HOVER := Color("223354")
 const TEXT := Color("e8eef7")
-const MUTED := Color("93a2b8")
+const MUTED := Color("a9b8cf")
+const SECTION := Color("7dd3fc")
 const ACCENT := Color("38bdf8")
 const ACCENT_DARK := Color("0e7490")
 const GOLD := Color("fbbf24")
@@ -43,8 +44,15 @@ static func style(bg: Color, radius: int = 10, border: Color = Color(0, 0, 0, 0)
 
 static func panel(bg: Color = PANEL, radius: int = 12, margin: int = 14) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", style(bg, radius, Color(0, 0, 0, 0), 0, margin))
+	p.add_theme_stylebox_override("panel", style(bg, radius, Color(1, 1, 1, 0.08), 1, margin))
 	return p
+
+
+## Input-field style shared by text boxes and dropdowns so focus is obvious.
+static func field_style(focus: bool = false, margin: int = 10) -> StyleBoxFlat:
+	if focus:
+		return style(PANEL_LIGHT, 8, ACCENT, 2, margin)
+	return style(PANEL_LIGHT, 8, Color(1, 1, 1, 0.24), 1, margin)
 
 
 static func label(text: String, size: int = 20, color: Color = TEXT) -> Label:
@@ -53,6 +61,11 @@ static func label(text: String, size: int = 20, color: Color = TEXT) -> Label:
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
 	return l
+
+
+## Small uppercase caption used above groups of controls or rows.
+static func section(text: String, size: int = 13) -> Label:
+	return label(text, size, SECTION)
 
 
 static func wrapped(text: String, size: int = 18, color: Color = MUTED) -> Label:
@@ -72,18 +85,18 @@ static func button(text: String, size: int = 22, primary: bool = true, min_width
 		b.add_theme_color_override("font_hover_color", Color("04121a"))
 		b.add_theme_color_override("font_pressed_color", Color("04121a"))
 		b.add_theme_color_override("font_focus_color", Color("04121a"))
-		b.add_theme_stylebox_override("normal", style(ACCENT, 10, Color(0, 0, 0, 0), 0, 12))
-		b.add_theme_stylebox_override("hover", style(ACCENT.lightened(0.18), 10, Color(0, 0, 0, 0), 0, 12))
-		b.add_theme_stylebox_override("pressed", style(ACCENT.darkened(0.15), 10, Color(0, 0, 0, 0), 0, 12))
-		b.add_theme_stylebox_override("focus", style(ACCENT, 10, Color(1, 1, 1, 0.5), 2, 12))
+		b.add_theme_stylebox_override("normal", style(ACCENT, 10, Color(1, 1, 1, 0.35), 1, 12))
+		b.add_theme_stylebox_override("hover", style(ACCENT.lightened(0.18), 10, Color(1, 1, 1, 0.6), 1, 12))
+		b.add_theme_stylebox_override("pressed", style(ACCENT.darkened(0.15), 10, Color(0, 0, 0, 0.25), 1, 12))
+		b.add_theme_stylebox_override("focus", style(ACCENT, 10, Color(1, 1, 1, 0.85), 2, 12))
 	else:
 		b.add_theme_color_override("font_color", TEXT)
 		b.add_theme_color_override("font_hover_color", TEXT)
 		b.add_theme_color_override("font_pressed_color", TEXT)
 		b.add_theme_color_override("font_focus_color", TEXT)
-		b.add_theme_stylebox_override("normal", style(PANEL_LIGHT, 10, Color(0, 0, 0, 0), 0, 12))
-		b.add_theme_stylebox_override("hover", style(PANEL_HOVER, 10, Color(0, 0, 0, 0), 0, 12))
-		b.add_theme_stylebox_override("pressed", style(PANEL, 10, Color(0, 0, 0, 0), 0, 12))
+		b.add_theme_stylebox_override("normal", style(PANEL_LIGHT, 10, Color(1, 1, 1, 0.16), 1, 12))
+		b.add_theme_stylebox_override("hover", style(PANEL_HOVER, 10, SECTION, 1, 12))
+		b.add_theme_stylebox_override("pressed", style(PANEL, 10, ACCENT, 1, 12))
 		b.add_theme_stylebox_override("focus", style(PANEL_LIGHT, 10, ACCENT, 2, 12))
 	return b
 

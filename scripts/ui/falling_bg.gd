@@ -79,5 +79,5 @@ func _draw() -> void:
 		for b in blocks:
 			var local := Vector2(b.x - 1.5, b.y - 1.0) * cell
 			var pos := center + local.rotated(rot)
-			draw_rect(Rect2(pos, Vector2(cell - 2, cell - 2)), Color(base.r, base.g, base.b, 0.11))
-			draw_rect(Rect2(pos, Vector2(cell - 2, 3)), Color(base.r, base.g, base.b, 0.16))
+			draw_rect(Rect2(pos, Vector2(cell - 2, cell - 2)), Color(base.r, base.g, base.b, 0.06))
+			draw_rect(Rect2(pos, Vector2(cell - 2, 3)), Color(base.r, base.g, base.b, 0.09))

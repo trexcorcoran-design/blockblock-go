@@ -1,0 +1,1719 @@
+class_name GameScreen
+extends Control
+
+## The playfield screen for both editions.
+##
+## CLASSIC — classic-inspired rules with this game's own presentation:
+##   10×20 field, no hold, no hard drop, single next preview, no wall kicks,
+##   the classic 19-orientation rotation table, a Fibonacci LFSR piece picker,
+##   classic scoring and soft-drop scoring, a fixed frame-per-row gravity
+##   table, 16/6-frame DAS, a five-pass line-clear effect, and an escalating
+##   level curve with a practical speed ceiling.
+##
+## CHAMPIONS — modern competitive rules:
+##   SRS rotation + wall kicks, 7-bag randomizer, hold, 5-piece preview,
+##   ghost piece, lock delay, T-spins, back-to-back, combos, endless levels,
+##   64-bit score with no practical ceiling.
+
+static var start_mode := "champions"
+
+const MODE_CLASSIC := "classic"
+const MODE_CHAMPIONS := "champions"
+const MODE_IMPOSSIBLE := "impossible"
+
+const CLASSIC_FIELD_W := 10
+const CLASSIC_FIELD_H := 20
+
+## Frames per row for the classic gravity table, indexed by level (0..29).
+## Level 29+ is the fastest tier.
+const CLASSIC_SPEED := [
+	48, 43, 38, 33, 28, 23, 18, 13, 8, 6,
+	5, 5, 5, 4, 4, 4, 3, 3, 3, 2,
+	2, 2, 2, 2, 2, 2, 2, 2, 2, 1,
+]
+
+const LOCK_DELAY := 0.5
+const MAX_LOCK_RESETS := 15
+const CLEAR_TIME_CHAMPIONS := 0.12
+
+## Impossible mode: near-instant gravity, a short lock window, very few lock
+## resets and a garbage row that rises from the bottom on a timer.
+const IMPOSSIBLE_LOCK_DELAY := 0.12
+const IMPOSSIBLE_MAX_LOCK_RESETS := 4
+const IMPOSSIBLE_GRAVITY_START := 0.10
+const IMPOSSIBLE_GRAVITY_FLOOR := 0.016
+const IMPOSSIBLE_GARBAGE_INTERVAL := 10.0
+const IMPOSSIBLE_GARBAGE_FIRST := 14.0
+
+## Classic timing is measured in native frames (60.0988 Hz).
+const NES_DAS_DELAY := 16      # frames before auto-shift begins
+const NES_DAS_REPEAT := 6      # frames between auto-shift steps
+const NES_CLEAR_PASSES := 5    # line-clear animation passes
+const NES_CLEAR_PASS_FRAMES := 4
+const NES_ENTRY_DELAY := 96    # first piece hangs at the spawn point (~1.6 s)
+const NES_KILL_LINES := 1550   # counter overflow threshold
+
+var mode := MODE_CHAMPIONS
+var board: Board
+var view: PlayfieldView
+var classic_view: ClassicView
+
+# Piece state.
+var piece_type := ""
+var piece_rot := 0
+var piece_pos := Vector2i.ZERO
+var next_queue: Array = []
+var bag: Array = []
+var hold_type := ""
+var hold_used := false
+
+# Classic Edition state.
+var _nes_orientation := 0
+var _nes_next_id := -1
+var _nes_lfsr := 0x8988
+var _nes_spawn_count := 0
+var _nes_prev_id := 0
+var _nes_frame := 0
+var _nes_fall_timer := 0
+var _nes_das_frames := 0
+var _nes_soft_frames := 0
+var _nes_entry_hold := 0
+var _piece_counts: Dictionary = {}
+var _pending_clear_rows: Array[int] = []
+## The NES stores the line total as two packed-BCD bytes ($0050-$0051).
+## The low byte holds the tens/units digits, the high byte the hundreds digit
+## and beyond. Keeping them exact reproduces the real level-advance bug.
+var _nes_lines_lo := 0
+var _nes_lines_hi := 0
+var _clear_pass := -1
+var _clear_timer := 0
+var _crash := false
+var _crash_frame := 0
+var _curtain_row := -1
+var _over_pending := false
+
+# Session state.
+var state := "playing"  # playing | paused | won | over
+var score := 0
+var level := 0
+var lines := 0
+var elapsed := 0.0
+var pieces := 0
+var tetrises := 0
+var tspins := 0
+var _combo := -1
+var _max_combo := -1
+var _b2b := false
+var _clearing := 0.0
+var _soft_progress := 0
+
+# Impossible mode.
+var _garbage_timer := 0.0
+var _garbage_interval := IMPOSSIBLE_GARBAGE_INTERVAL
+
+# Victory / local leaderboard name entry.
+var _won := false
+var _win_result: Dictionary = {}
+var _win_sync_id := ""
+var _win_recorded := false
+var _win_status: Label
+var _win_name_field: LineEdit
+var _win_save_btn: Button
+var _win_name_section: VBoxContainer
+
+# Gravity / locking.
+var _gravity_timer := 0.0
+var _lock_timer := 0.0
+var _lock_resets := 0
+var _soft_held := false
+var _last_action_rotate := false
+var _move_dir := 0
+var _move_timer := 0.0
+
+# UI.
+var _score_label: Label
+var _level_label: Label
+var _lines_label: Label
+var _time_label: Label
+var _pieces_label: Label
+var _best_label: Label
+var _goal_label: Label
+var _hold_view: PreviewView
+var _next_views: Array[PreviewView] = []
+var _overlay: Control
+var _toast_layer: Control
+var _toast_queue: Array = []
+var _toast_busy := false
+var _session_milestones: Array = []
+var _touch: TouchControls
+var _play_row: Control
+var _play_holder: Control
+var _play_subject: Control
+var _play_center: CenterContainer
+
+
+func _ready() -> void:
+	mode = start_mode if start_mode in [MODE_CLASSIC, MODE_CHAMPIONS, MODE_IMPOSSIBLE] else MODE_CHAMPIONS
+	level = 0 if mode == MODE_CLASSIC else 1
+	Audio.set_music_context(mode)
+
+	board = Board.new(CLASSIC_FIELD_W, CLASSIC_FIELD_H)
+	_build_ui()
+	if Device.touch_ui():
+		_add_touch_controls()
+		get_viewport().size_changed.connect(_apply_touch_layout)
+		_apply_touch_layout.call_deferred()
+	# The pause/game-over overlay must stay above the touch layer.
+	if _overlay != null and _overlay.get_parent() == self:
+		move_child(_overlay, get_child_count() - 1)
+	_start_game()
+
+
+## True for every mode that uses the modern rules (Champions and Impossible).
+func _modern() -> bool:
+	return mode != MODE_CLASSIC
+
+
+func _impossible() -> bool:
+	return mode == MODE_IMPOSSIBLE
+
+
+func _lock_delay() -> float:
+	return IMPOSSIBLE_LOCK_DELAY if _impossible() else LOCK_DELAY
+
+
+func _max_lock_resets() -> int:
+	return IMPOSSIBLE_MAX_LOCK_RESETS if _impossible() else MAX_LOCK_RESETS
+
+
+## Adds the on-screen control layer used on phones and tablets. Windows keeps
+## the keyboard/controller UI; the rules are identical on both.
+func _add_touch_controls() -> void:
+	var touch := TouchControls.new()
+	touch.mode = mode
+	touch.pause_pressed.connect(_toggle_pause)
+	add_child(touch)
+	_touch = touch
+
+
+## Pauses a live run when the window loses focus or the app is backgrounded, so
+## a phone call or an alt-tab never costs a game.
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT,
+			NOTIFICATION_APPLICATION_PAUSED]:
+		if state == "playing" and not _crash:
+			_toggle_pause()
+
+
+func _start_game() -> void:
+	_won = false
+	_win_recorded = false
+	_win_sync_id = ""
+	_win_result = {}
+	_garbage_timer = IMPOSSIBLE_GARBAGE_FIRST
+	_soft_held = false
+	if mode == MODE_CLASSIC:
+		_nes_lfsr = 0x8988
+		_nes_spawn_count = 0
+		_nes_prev_id = 0
+		_nes_frame = 0
+		_nes_fall_timer = 0
+		_nes_das_frames = 0
+		_nes_soft_frames = 0
+		_nes_entry_hold = NES_ENTRY_DELAY
+		_nes_lines_lo = 0
+		_nes_lines_hi = 0
+		_crash = false
+		_crash_frame = 0
+		_curtain_row = -1
+		_piece_counts = {}
+		for type in Tetromino.NES_STAT_ORDER:
+			_piece_counts[type] = 0
+		_nes_next_id = _nes_pick()
+	else:
+		while next_queue.size() < 5:
+			next_queue.append(_bag_piece())
+	_spawn_next()
+
+# ------------------------------------------------------------------- setup
+
+## True when the on-screen controls are in use and the window is taller than it
+## is wide.
+func _touch_portrait() -> bool:
+	var vs := get_viewport_rect().size
+	return Device.touch_ui() and vs.y > vs.x
+
+
+## Positions and scales the play area for touch layouts. Called deferred (the
+## viewport size can settle a frame after the scene is built) and again on
+## rotation, so portrait and landscape both stay usable.
+func _apply_touch_layout() -> void:
+	if _play_center == null:
+		return
+	var portrait := _touch_portrait()
+	if portrait:
+		_play_center.anchor_top = 0.02
+		_play_center.anchor_bottom = 0.62
+		_play_center.offset_top = 0.0
+		_play_center.offset_bottom = 0.0
+	else:
+		_play_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_play_center.offset_top = 40.0 if _modern() else 0.0
+
+	var target: Control = _play_subject
+	if target == null:
+		return
+	var fit := 1.0
+	if portrait:
+		fit = 1.45 if mode == MODE_CLASSIC else 1.5
+	var base := target.get_combined_minimum_size()
+	target.size = base
+	target.scale = Vector2(fit, fit)
+	target.pivot_offset = base * 0.5
+	# The holder is what the centre container lays out, so its minimum size
+	# already includes the scale.
+	target.position = base * (fit - 1.0) * 0.5
+	_play_holder.custom_minimum_size = base * fit
+
+
+func _build_ui() -> void:
+	if mode == MODE_CLASSIC:
+		_build_classic_ui()
+		return
+
+	var bg := ColorRect.new()
+	bg.color = Ui.BG
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+
+	# Top bar.
+	var top := PanelContainer.new()
+	top.add_theme_stylebox_override("panel", Ui.style(Color("0d1526"), 0, Color(1, 1, 1, 0.06), 0, 10))
+	top.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top.offset_bottom = 48
+	add_child(top)
+	var top_row := Ui.hbox(16)
+	top.add_child(top_row)
+	var mode_label := "CHAMPIONS EDITION"
+	var mode_color := Ui.ACCENT
+	if _impossible():
+		mode_label = "IMPOSSIBLE EDITION - rising garbage"
+		mode_color = Ui.BAD
+	top_row.add_child(Ui.label(mode_label, 16, mode_color))
+	var top_spacer := Control.new()
+	top_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_row.add_child(top_spacer)
+	if mode == MODE_CLASSIC:
+		var info := Ui.button("ⓘ RULESET", 13, false, 130)
+		info.custom_minimum_size = Vector2(130, 32)
+		info.pressed.connect(_show_ruleset)
+		top_row.add_child(info)
+	if not Device.touch_ui():
+		top_row.add_child(Ui.label("ESC / P — pause", 13, Ui.MUTED))
+		if _impossible():
+			top_row.add_child(Ui.label("C — hold      ↓ / SPACE — hard drop", 13, Ui.MUTED))
+		elif _modern():
+			top_row.add_child(Ui.label("C — hold      SPACE — hard drop", 13, Ui.MUTED))
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.offset_top = 40
+	_play_center = center
+	add_child(center)
+	var holder := Control.new()
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.add_child(holder)
+	_play_holder = holder
+	var row := Ui.hbox(20)
+	_play_row = row
+	_play_subject = row
+	holder.add_child(row)
+
+	# ------------------------------------------------ left column
+	var left := Ui.vbox(12)
+	left.custom_minimum_size = Vector2(168, 0)
+	row.add_child(left)
+
+	if _modern():
+		var hold_panel := Ui.panel()
+		var hold_box := Ui.vbox(6)
+		hold_box.add_child(Ui.label("HOLD", 13, Ui.MUTED))
+		_hold_view = PreviewView.new(Vector2(138, 74), 14)
+		hold_box.add_child(_hold_view)
+		hold_panel.add_child(hold_box)
+		left.add_child(hold_panel)
+
+	var session := _make_stat("SESSION", 20)
+	left.add_child(session["panel"])
+	_time_label = session["value"]
+	_pieces_label = Ui.label("", 15, Ui.MUTED)
+	(session["panel"].get_child(0) as VBoxContainer).add_child(_pieces_label)
+
+	var best := _make_stat("PERSONAL BEST", 20)
+	left.add_child(best["panel"])
+	_best_label = best["value"]
+
+	var goal := _make_stat("WIN GOAL", 20)
+	_goal_label = goal["value"]
+	goal["value"].add_theme_color_override("font_color", Ui.GOOD)
+	left.add_child(goal["panel"])
+
+	# ------------------------------------------------ playfield
+	view = PlayfieldView.new()
+	view.setup(board, mode)
+	view.show_ghost = _modern()
+	row.add_child(view)
+
+	# ------------------------------------------------ right column
+	var right := Ui.vbox(12)
+	right.custom_minimum_size = Vector2(168, 0)
+	row.add_child(right)
+
+	var next_panel := Ui.panel()
+	var next_box := Ui.vbox(6)
+	next_box.add_child(Ui.label("NEXT", 13, Ui.MUTED))
+	var preview_count := 4 if _modern() else 1
+	for i in range(preview_count):
+		var pv := PreviewView.new(Vector2(138, 56 if preview_count > 1 else 86), 13 if preview_count > 1 else 16)
+		next_box.add_child(pv)
+		_next_views.append(pv)
+	next_panel.add_child(next_box)
+	right.add_child(next_panel)
+
+	var score_stat := _make_stat("SCORE", 26)
+	score_stat["value"].add_theme_color_override("font_color", Ui.GOLD)
+	right.add_child(score_stat["panel"])
+	_score_label = score_stat["value"]
+
+	var level_stat := _make_stat("LEVEL", 26)
+	right.add_child(level_stat["panel"])
+	_level_label = level_stat["value"]
+
+	var lines_stat := _make_stat("LINES", 26)
+	right.add_child(lines_stat["panel"])
+	_lines_label = lines_stat["value"]
+
+	if _touch_portrait():
+		# A phone held upright has plenty of vertical room but little width, so
+		# the whole play area is scaled up around its own centre.
+		_apply_touch_layout.call_deferred()
+
+	# The centre container sizes the holder from its minimum size, so the holder
+	# can only be measured once every column, preview and panel is in the row.
+	if not _touch_portrait():
+		_play_holder.custom_minimum_size = _play_row.get_combined_minimum_size()
+
+	# Toast layer (top centre) and overlay layer (pause / game over).
+	_toast_layer = Control.new()
+	_toast_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_toast_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_toast_layer)
+
+	_overlay = Control.new()
+	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.visible = false
+	add_child(_overlay)
+
+	_update_hud()
+	_update_view()
+
+
+## Classic Edition renders its own full screen. No modern panels,
+## grids or effects are layered over it.
+func _build_classic_ui() -> void:
+	var bg := ColorRect.new()
+	bg.color = Color.BLACK
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_play_center = center
+	add_child(center)
+	var holder := Control.new()
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.add_child(holder)
+	_play_holder = holder
+	classic_view = ClassicView.new()
+	classic_view.board = board
+	_play_subject = classic_view
+	holder.add_child(classic_view)
+	holder.custom_minimum_size = classic_view.get_combined_minimum_size()
+
+	_toast_layer = Control.new()
+	_toast_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_toast_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_toast_layer)
+
+	_overlay = Control.new()
+	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.visible = false
+	add_child(_overlay)
+
+	_update_view()
+	_update_hud()
+
+
+func _make_stat(title: String, value_size: int) -> Dictionary:
+	var panel := Ui.panel()
+	var box := Ui.vbox(0)
+	box.add_child(Ui.label(title, 13, Ui.MUTED))
+	var value := Ui.label("—", value_size, Ui.TEXT)
+	box.add_child(value)
+	panel.add_child(box)
+	return {"panel": panel, "value": value}
+
+# ------------------------------------------------------------- game pieces
+
+func _local_blocks(rot: int) -> Array[Vector2i]:
+	if mode == MODE_CLASSIC:
+		return Tetromino.nes_blocks(rot)
+	if piece_type == "" or not Tetromino.SHAPES.has(piece_type):
+		var empty: Array[Vector2i] = []
+		return empty
+	return Tetromino.blocks(piece_type, rot)
+
+
+func _blocks() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if piece_type == "":
+		return out
+	for b in _local_blocks(piece_rot):
+		out.append(Vector2i(b.x + piece_pos.x, b.y + piece_pos.y))
+	return out
+
+
+func _refresh_queue() -> void:
+	while next_queue.size() < (5 if _modern() else 1):
+		next_queue.append(_bag_piece())
+
+
+func _bag_piece() -> String:
+	if bag.is_empty():
+		bag = Tetromino.TYPES.duplicate()
+		bag.shuffle()
+	return bag.pop_back()
+
+
+# ------------------------------------------------------------- NES picker
+
+## Advance the NES 16-bit Fibonacci LFSR one step (the $AB47 routine).
+func _nes_lfsr_next(value: int) -> int:
+	var bit := ((value >> 1) & 1) ^ ((value >> 9) & 1)
+	return ((bit << 15) | (value >> 1)) & 0xFFFF
+
+
+## Textbook NES piece selection ($9907). Returns a spawn orientation ID.
+func _nes_pick() -> int:
+	_nes_spawn_count = (_nes_spawn_count + 1) & 0xFF
+	var index: int = ((_nes_lfsr >> 8) + _nes_spawn_count) & 0x07
+	if index != 7:
+		var candidate: int = Tetromino.NES_SPAWN_TABLE[index]
+		if candidate != _nes_prev_id:
+			_nes_prev_id = candidate
+			return candidate
+	# Invalid slot or an immediate repeat: the ROM steps the LFSR exactly once
+	# then re-indexes using the previous spawn orientation ID as a bias.
+	_nes_lfsr = _nes_lfsr_next(_nes_lfsr)
+	index = ((_nes_lfsr >> 8) & 0x07) + _nes_prev_id
+	while index >= 7:
+		index -= 7
+	_nes_prev_id = Tetromino.NES_SPAWN_TABLE[index]
+	return _nes_prev_id
+
+
+func _spawn_next() -> void:
+	if mode == MODE_CLASSIC:
+		if _nes_next_id < 0:
+			_nes_next_id = _nes_pick()
+		var oid := _nes_next_id
+		_nes_next_id = _nes_pick()
+		_spawn_nes(oid)
+		_update_view()
+		_update_hud()
+		return
+	_refresh_queue()
+	if next_queue.is_empty():
+		return
+	var piece: String = next_queue.pop_front()
+	_refresh_queue()
+	_spawn_piece(piece)
+	_update_view()
+	_update_hud()
+
+
+func _spawn_nes(orientation: int) -> void:
+	piece_type = Tetromino.nes_type(orientation)
+	_nes_orientation = orientation
+	piece_rot = orientation
+	piece_pos = Vector2i(5, 0)
+	_last_action_rotate = false
+	_lock_timer = 0.0
+	_lock_resets = 0
+	_nes_fall_timer = 0
+	_nes_soft_frames = 0
+	if not board.can_place(Tetromino.nes_blocks(orientation), piece_pos):
+		_game_over()
+
+
+func _spawn_piece(type: String) -> void:
+	piece_type = type
+	piece_rot = 0
+	piece_pos = Tetromino.spawn_position(type)
+	_last_action_rotate = false
+	_lock_timer = 0.0
+	_lock_resets = 0
+	_gravity_timer = 0.0
+	if not board.can_place(_blocks(), piece_pos):
+		_game_over()
+
+
+func _step_down() -> bool:
+	if board.can_place(_local_blocks(piece_rot), piece_pos + Vector2i(0, 1)):
+		piece_pos.y += 1
+		if _modern():
+			# Reaching a new lowest row is a fresh lock window with fresh resets.
+			_lock_timer = 0.0
+			_lock_resets = 0
+		return true
+	return false
+
+
+func _try_move(dx: int) -> bool:
+	if board.can_place(_local_blocks(piece_rot), piece_pos + Vector2i(dx, 0)):
+		piece_pos.x += dx
+		_last_action_rotate = false
+		_reset_lock_timer()
+		Audio.play("move")
+		return true
+	return false
+
+
+func _is_grounded() -> bool:
+	if piece_type == "":
+		return false
+	return not board.can_place(_local_blocks(piece_rot), piece_pos + Vector2i(0, 1))
+
+
+func _try_rotate(direction: int) -> void:
+	if mode == MODE_CLASSIC:
+		var to_rot := Tetromino.nes_rotate(piece_rot, direction)
+		if board.can_place(Tetromino.nes_blocks(to_rot), piece_pos):
+			piece_rot = to_rot
+			_nes_orientation = to_rot
+			piece_type = Tetromino.nes_type(to_rot)
+			Audio.play("rotate")
+		return
+
+	var from_rot := piece_rot
+	var to_rot := posmod(piece_rot + direction, 4)
+	var candidates: Array = Tetromino.kicks(piece_type, from_rot, to_rot)
+	for offset in candidates:
+		var target: Vector2i = piece_pos + offset
+		if board.can_place(Tetromino.blocks(piece_type, to_rot), target):
+			piece_rot = to_rot
+			piece_pos = target
+			_last_action_rotate = true
+			_reset_lock_timer()
+			Audio.play("rotate")
+			return
+
+
+## Lock-delay reset on move/rotate. Only a grounded piece consumes a reset:
+## spending them while still falling is what made tight late slides snap.
+func _reset_lock_timer() -> void:
+	if not _modern():
+		return
+	if not _is_grounded():
+		return
+	if _lock_resets < _max_lock_resets():
+		_lock_timer = 0.0
+		_lock_resets += 1
+
+
+func _hard_drop() -> void:
+	if not _modern():
+		return
+	var distance := board.drop_distance(Tetromino.blocks(piece_type, piece_rot), piece_pos)
+	piece_pos.y += distance
+	score += distance * 2
+	Audio.play("drop")
+	_lock_piece()
+
+
+func _hold_piece() -> void:
+	if not _modern() or hold_used:
+		return
+	hold_used = true
+	var outgoing := piece_type
+	Audio.play("hold")
+	if hold_type == "":
+		hold_type = outgoing
+		_spawn_next()
+	else:
+		var incoming := hold_type
+		hold_type = outgoing
+		_spawn_piece(incoming)
+		_update_view()
+
+
+func _tspin_kind() -> int:
+	if not _modern() or piece_type != "T" or not _last_action_rotate:
+		return 0
+	var corners := [
+		Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(1, 1)
+	]
+	var front: Array = []
+	match piece_rot:
+		0:
+			front = [Vector2i(-1, -1), Vector2i(1, -1)]
+		1:
+			front = [Vector2i(1, -1), Vector2i(1, 1)]
+		2:
+			front = [Vector2i(-1, 1), Vector2i(1, 1)]
+		_:
+			front = [Vector2i(-1, -1), Vector2i(-1, 1)]
+
+	var filled := 0
+	var front_filled := 0
+	for c in corners:
+		if _cell_blocked(piece_pos + Vector2i(1, 1) + c):
+			filled += 1
+			if c in front:
+				front_filled += 1
+	if filled < 3:
+		return 0
+	if front_filled == 2:
+		return 2  # full T-spin
+	return 1      # mini T-spin
+
+
+func _cell_blocked(cell: Vector2i) -> bool:
+	if cell.x < 0 or cell.x >= board.width or cell.y >= board.height:
+		return true
+	if cell.y < 0:
+		return false
+	return board.cells[cell.y][cell.x] != -1
+
+# ------------------------------------------------------------- core loop
+
+func _physics_process(delta: float) -> void:
+	if _touch != null:
+		_touch.visible = state == "playing"
+	if Input.is_action_just_pressed("pause"):
+		_toggle_pause()
+		return
+	if state != "playing":
+		return
+
+	elapsed += delta
+
+	if mode == MODE_CLASSIC:
+		_classic_process()
+		return
+
+	if _clearing > 0.0:
+		_clearing -= delta
+		if _clearing <= 0.0:
+			view.flash_rows = []
+			_spawn_next()
+		_update_hud()
+		return
+
+	_handle_move_input(delta)
+	if state != "playing":
+		return
+
+	if Input.is_action_just_pressed("rotate_cw"):
+		_try_rotate(1)
+	if Input.is_action_just_pressed("rotate_ccw"):
+		_try_rotate(-1)
+	if Input.is_action_just_pressed("hold"):
+		_hold_piece()
+	# Impossible mode has no gentle soft drop: pressing Down (or S) slams the
+	# piece straight to the floor, just like Space.
+	var drop_pressed := Input.is_action_just_pressed("hard_drop") \
+		or (_impossible() and Input.is_action_just_pressed("soft_drop"))
+	if drop_pressed:
+		_hard_drop()
+		if state != "playing":
+			return
+
+	_handle_gravity(delta)
+	if state == "playing" and _impossible():
+		_tick_garbage(delta)
+	_update_view()
+	_update_hud()
+
+
+func _handle_move_input(delta: float) -> void:
+	var dir := 0
+	if Input.is_action_pressed("move_left"):
+		dir -= 1
+	if Input.is_action_pressed("move_right"):
+		dir += 1
+
+	if dir == 0:
+		_move_dir = 0
+		_move_timer = 0.0
+		return
+	if dir != _move_dir:
+		_move_dir = dir
+		_move_timer = 0.0
+		_try_move(dir)
+		return
+
+	_move_timer += delta
+	if _move_timer >= 0.13:
+		_move_timer = 0.13 - 0.03
+		_try_move(dir)
+
+
+# --------------------------------------------------------- NES game loop
+
+## Classic Edition logic is frame-locked: one physics tick is one classic frame.
+func _classic_process() -> void:
+	_nes_frame += 1
+	# The NES keeps scrambling its LFSR once per frame, even on the title
+	# screen, between spawns and during the line-clear animation.
+	_nes_lfsr = _nes_lfsr_next(_nes_lfsr)
+
+	# Line-clear animation: 5 passes, one pass every 4 frames (~0.33 s).
+	if _clear_pass >= 0:
+		_clear_timer += 1
+		if _clear_timer >= NES_CLEAR_PASS_FRAMES:
+			_clear_timer = 0
+			_clear_pass += 1
+			if _clear_pass >= NES_CLEAR_PASSES:
+				_finish_clear()
+		_update_view()
+		return
+
+	if _crash:
+		_crash_frame += 1
+		_update_view()
+		if _crash_frame >= 170:
+			_game_over()
+		return
+
+	# State $01 on the NES: shift, rotate, then drop every frame. Shifting and
+	# rotating remain possible during the opening entry delay.
+	_handle_nes_shift()
+	_handle_nes_rotate()
+	_handle_nes_gravity()
+	_update_view()
+	_update_hud()
+
+
+func _handle_nes_rotate() -> void:
+	if Input.is_action_just_pressed("rotate_cw"):
+		_try_rotate(1)
+	if Input.is_action_just_pressed("rotate_ccw"):
+		_try_rotate(-1)
+
+
+## NES DAS as implemented at $89AE: an immediate one-cell shift on press, a
+## 16-frame initial delay, then a shift every 6 frames. Right has priority when
+## both directions are held, a blocked shift pushes the delay back, and no
+## horizontal movement is possible while Down is held.
+func _handle_nes_shift() -> void:
+	if Input.is_action_pressed("soft_drop"):
+		return
+	var left := Input.is_action_pressed("move_left")
+	var right := Input.is_action_pressed("move_right")
+	var just_pressed := Input.is_action_just_pressed("move_left") or Input.is_action_just_pressed("move_right")
+
+	if just_pressed:
+		_nes_das_frames = 0
+	elif not (left or right):
+		return
+	else:
+		_nes_das_frames += 1
+		if _nes_das_frames < NES_DAS_DELAY:
+			return
+		_nes_das_frames = NES_DAS_DELAY - NES_DAS_REPEAT
+
+	if right:
+		_nes_shift(1)
+	elif left:
+		_nes_shift(-1)
+
+
+func _nes_shift(dir: int) -> void:
+	if board.can_place(_local_blocks(piece_rot), piece_pos + Vector2i(dir, 0)):
+		piece_pos.x += dir
+		Audio.play("move")
+	else:
+		# The ROM restores the position and seeds autorepeatX with 16.
+		_nes_das_frames = NES_DAS_DELAY
+
+
+## NES gravity and soft drop, transcribed from $8914. Awaiting the first piece
+## the game hangs at spawn for 96 frames. A soft drop begins after 3 held
+## frames, then repeats every other frame, but only while Down is held alone.
+## Releasing Down or pressing Left/Right cancels it and clears the accumulated
+## soft-drop points. The counter starts at 0 and only moves to 1 on a fresh
+## Down press, so holding Down through a spawn does not drop the new piece.
+func _handle_nes_gravity() -> void:
+	var left_right := Input.is_action_pressed("move_left") or Input.is_action_pressed("move_right")
+	var down_now := Input.is_action_pressed("soft_drop")
+	var down_just := Input.is_action_just_pressed("soft_drop")
+
+	if _nes_entry_hold > 0:
+		if down_just:
+			_nes_entry_hold = 0
+		else:
+			_nes_entry_hold -= 1
+			return
+
+	var do_drop := false
+	if _nes_soft_frames > 0:
+		if down_now and not left_right:
+			_nes_soft_frames += 1
+			if _nes_soft_frames >= 3:
+				_nes_soft_frames = 1
+				_soft_progress += 1
+				do_drop = true
+		else:
+			_nes_soft_frames = 0
+			_soft_progress = 0
+	elif not left_right and down_just:
+		_nes_soft_frames = 1
+
+	var drop_speed: int = 1 if level >= 29 else CLASSIC_SPEED[level]
+	_nes_fall_timer += 1
+	if do_drop or _nes_fall_timer >= drop_speed:
+		_nes_fall_timer = 0
+		if not _step_down():
+			_lock_nes_piece()
+
+
+func _gravity_interval() -> float:
+	if mode == MODE_CLASSIC:
+		var frames: int = CLASSIC_SPEED[mini(level, CLASSIC_SPEED.size() - 1)]
+		return float(frames) / 60.0
+	if _impossible():
+		# Starts about ten times faster than Champions and reaches the floor
+		# around level 12.
+		return clampf(IMPOSSIBLE_GRAVITY_START - float(level - 1) * 0.008,
+			IMPOSSIBLE_GRAVITY_FLOOR, IMPOSSIBLE_GRAVITY_START)
+	# Guideline curve, with a practical floor so level 100+ stays playable.
+	if level >= 100:
+		return 0.016
+	var base := 0.8 - float(level - 1) * 0.007
+	if base <= 0.0:
+		return 0.016
+	return clampf(pow(base, level - 1), 0.016, 1.0)
+
+
+func _handle_gravity(delta: float) -> void:
+	# In Impossible mode Down is a hard drop, so holding it must not keep the
+	# soft-drop speed boost active.
+	var soft := Input.is_action_pressed("soft_drop") and not _impossible()
+	if soft != _soft_held:
+		_soft_held = soft
+		_gravity_timer = 0.0
+
+	var interval := _gravity_interval()
+	if soft:
+		interval = minf(interval, 0.033)
+
+	# Cap accumulated gravity time at one current interval. Without this cap,
+	# pressing soft drop after slow gravity built up a full second would drain
+	# that time at the much shorter interval and teleport the piece downwards.
+	_gravity_timer = minf(_gravity_timer + delta, interval)
+	if _gravity_timer >= interval:
+		_gravity_timer = 0.0
+		if _step_down():
+			if soft:
+				_award_soft_drop(1)
+
+	if not _modern():
+		return
+	if _is_grounded():
+		_lock_timer += delta
+		if _lock_timer >= _lock_delay():
+			_lock_piece()
+	else:
+		_lock_timer = 0.0
+
+
+## Impossible mode: a garbage row rises from the bottom on a timer.
+func _tick_garbage(delta: float) -> void:
+	_garbage_timer -= delta
+	if _garbage_timer <= 0.0:
+		_garbage_timer += _garbage_interval
+		_raise_garbage()
+
+
+func _raise_garbage() -> void:
+	if state != "playing" or piece_type == "":
+		return
+	# A block already on the top row means the rise has reached the ceiling.
+	for x in range(board.width):
+		if board.cells[0][x] != -1:
+			_game_over()
+			return
+
+	# Shift the stack up one row and build a fresh garbage row with holes.
+	for y in range(board.height - 1):
+		board.cells[y] = board.cells[y + 1]
+	var columns: Array = []
+	for x in range(board.width):
+		columns.append(x)
+	columns.shuffle()
+	var hole_count := 1 if level < 5 else 2
+	var holes: Array = columns.slice(0, hole_count)
+	var row: Array = []
+	row.resize(board.width)
+	for x in range(board.width):
+		row[x] = -1 if x in holes else (randi() % 7)
+	board.cells[board.height - 1] = row
+
+	# Push the active piece clear of the new row.
+	while not board.can_place(_blocks(), piece_pos):
+		piece_pos.y -= 1
+		if piece_pos.y < -4:
+			_game_over()
+			return
+	_lock_timer = 0.0
+	_lock_resets = 0
+	Audio.play("garbage")
+
+
+func _award_soft_drop(rows: int) -> void:
+	if _modern():
+		score += rows
+
+
+func _lock_piece() -> void:
+	if mode == MODE_CLASSIC:
+		_lock_nes_piece()
+		return
+
+	var tspin := _tspin_kind()
+	var above := board.place(Tetromino.blocks(piece_type, piece_rot), piece_pos, Tetromino.color_index(piece_type))
+	pieces += 1
+	Audio.play("lock")
+
+	if above:
+		_game_over()
+		return
+
+	hold_used = false
+	var rows := board.full_rows()
+	var n := rows.size()
+	var level_before := level
+	var points := 0
+	var difficult := false
+
+	if n > 0:
+		board.clear_rows(rows)
+		if bool(SaveManager.setting("effects", true)):
+			view.flash_rows = rows
+		_clearing = CLEAR_TIME_CHAMPIONS
+
+		_combo += 1
+		_max_combo = maxi(_max_combo, _combo)
+
+		if _modern():
+			var is_tspin := tspin > 0
+			difficult = n == 4 or (is_tspin and n > 0)
+			var had_b2b := _b2b
+			points = Scoring.champions_clear(n, is_tspin, tspin == 1, had_b2b, _combo, level)
+			score += points
+			if difficult:
+				_b2b = true
+			else:
+				_b2b = false
+			if is_tspin:
+				tspins += 1
+			if n == 4:
+				tetrises += 1
+		else:
+			points = Scoring.nes_clear(n, level)
+			score = mini(score + points, Scoring.NES_MAX_SCORE)
+			if n == 4:
+				tetrises += 1
+
+		lines += n
+
+		if mode == MODE_CLASSIC:
+			level = mini(lines / 10, CLASSIC_SPEED.size() - 1)
+			if level > level_before:
+				Audio.play("levelup")
+		else:
+			level = 1 + lines / 10
+			if level > level_before:
+				Audio.play("levelup")
+
+		if n == 4:
+			Audio.play("tetris")
+		else:
+			Audio.play("clear")
+
+		_check_milestones()
+		_update_hud()
+		if not _won and lines >= Branding.win_lines(mode):
+			_win_game()
+	else:
+		_combo = -1
+		_spawn_next()
+
+
+# ------------------------------------------------------- NES lock / clear
+
+func _lock_nes_piece() -> void:
+	# Board.place discards cells above row 0 without ending the game; the NES
+	# only ends a game when the next piece cannot spawn.
+	board.place(_local_blocks(piece_rot), piece_pos, Tetromino.color_index(piece_type))
+	pieces += 1
+	_piece_counts[piece_type] = int(_piece_counts.get(piece_type, 0)) + 1
+	Audio.play("lock")
+
+	var rows := board.full_rows()
+	if rows.is_empty():
+		_nes_score_lock(0)
+		_spawn_next()
+		return
+
+	# Defer row removal so the 5-pass NES animation can play over the
+	# still-complete rows. Lines, level and score are updated afterwards,
+	# exactly like play states $04-$05.
+	_pending_clear_rows = []
+	for r in rows:
+		_pending_clear_rows.append(int(r))
+	_clear_pass = 0
+	_clear_timer = 0
+	piece_type = ""
+	_nes_fall_timer = 0
+
+
+## Increment the packed-BCD line counter by one and run the classic level
+## check. The ROM only tests for a level advance when the units digit is zero
+## and compares the level byte against the hundreds/tens digits as if they
+## were binary, so levels 10-15 stall until 100 lines and the counter freezes
+## periodically at very high line counts.
+func _nes_add_line() -> void:
+	_nes_lines_lo = (_nes_lines_lo + 1) & 0xFF
+	if (_nes_lines_lo & 0x0F) > 9:
+		_nes_lines_lo = (_nes_lines_lo + 6) & 0xFF
+		if (_nes_lines_lo & 0xF0) >= 0xA0:
+			_nes_lines_lo = _nes_lines_lo & 0x0F
+			_nes_lines_hi = (_nes_lines_hi + 1) & 0xFF
+	if (_nes_lines_lo & 0x0F) == 0:
+		var target := ((_nes_lines_hi << 4) | ((_nes_lines_lo >> 4) & 0x0F)) & 0xFF
+		var diff := (level - target) & 0xFF
+		if diff >= 0x80:  # signed 8-bit result is negative
+			level = (level + 1) & 0xFF
+
+
+## Play state $05: update lines and level first, then soft-drop points, then
+## the line-clear score (the NES uses the freshly advanced level for both).
+func _nes_score_lock(cleared: int) -> void:
+	var level_before := level
+	for _i in range(cleared):
+		_nes_add_line()
+	lines += cleared
+
+	if _soft_progress > 0:
+		score = mini(score + Scoring.nes_soft_drop_points(_soft_progress, level), Scoring.NES_MAX_SCORE)
+		_soft_progress = 0
+
+	if cleared > 0:
+		score = mini(score + Scoring.nes_clear(cleared, level), Scoring.NES_MAX_SCORE)
+		if cleared == 4:
+			tetrises += 1
+			Audio.play("tetris")
+		else:
+			Audio.play("clear")
+		if level != level_before:
+			Audio.play("levelup")
+		_check_milestones()
+		_update_hud()
+
+
+func _finish_clear() -> void:
+	_clear_pass = -1
+	_clear_timer = 0
+	var cleared := _pending_clear_rows.size()
+	if not _pending_clear_rows.is_empty():
+		board.clear_rows(_pending_clear_rows)
+		_pending_clear_rows = []
+	_nes_score_lock(cleared)
+	if not _won and lines >= Branding.win_lines(mode):
+		_win_game()
+		return
+	if lines >= NES_KILL_LINES:
+		# The score-add loop now overruns VBlank. The screen freezes and starts
+		# producing artifacts; the result panel appears shortly afterwards.
+		_crash = true
+		_crash_frame = 0
+		piece_type = ""
+		return
+	_spawn_next()
+
+
+func _check_milestones() -> void:
+	var snapshot := {
+		"level": level,
+		"score": score,
+		"lines": lines,
+		"tetrises": tetrises,
+		"tspins": tspins,
+		"combo": maxi(_max_combo, 0),
+	}
+	var achieved: Dictionary = SaveManager.achieved_milestones()
+	var fresh: Array = Milestones.check(mode, snapshot, achieved)
+	if fresh.is_empty():
+		return
+	for entry in fresh:
+		SaveManager.mark_milestone(str(entry["id"]))
+		_session_milestones.append(entry)
+		# Classic Edition stays a clean retro screen: milestones are
+		# still recorded, but no overlay interrupts the screen.
+		if _modern():
+			_toast_queue.append(entry)
+	SaveManager.save()
+	if _modern() and not _toast_busy:
+		_show_next_toast()
+
+# ---------------------------------------------------------------- visuals
+
+func _update_view() -> void:
+	if mode == MODE_CLASSIC:
+		if classic_view == null:
+			return
+		classic_view.piece_type = piece_type
+		classic_view.piece_blocks = _blocks()
+		classic_view.next_type = Tetromino.nes_type(_nes_next_id) if _nes_next_id >= 0 else ""
+		classic_view.level = level
+		classic_view.lines = lines
+		classic_view.score = score
+		classic_view.best_score = maxi(10000, int(SaveManager.personal_best(mode)["score"]))
+		classic_view.stats = _piece_counts
+		classic_view.clearing_rows = _pending_clear_rows
+		classic_view.clear_pass = _clear_pass
+		classic_view.curtain_row = _curtain_row
+		classic_view.crash = _crash
+		classic_view.crash_frame = _crash_frame
+		classic_view.queue_redraw()
+		return
+
+	if view == null:
+		return
+	var blocks := _blocks()
+	view.piece_type = piece_type
+	view.piece_blocks = blocks
+	if _modern() and piece_type != "":
+		var distance := board.drop_distance(Tetromino.blocks(piece_type, piece_rot), piece_pos)
+		var ghost: Array[Vector2i] = []
+		for b in blocks:
+			ghost.append(Vector2i(b.x, b.y + distance))
+		view.ghost_blocks = ghost
+	elif _modern():
+		view.ghost_blocks = []
+	if _hold_view:
+		_hold_view.set_piece(hold_type, hold_used and hold_type != "")
+	for i in range(_next_views.size()):
+		var t: String = next_queue[i] if i < next_queue.size() else ""
+		_next_views[i].set_piece(t)
+	view.queue_redraw()
+
+
+func _update_hud() -> void:
+	if mode == MODE_CLASSIC:
+		if classic_view:
+			classic_view.queue_redraw()
+		return
+	if _score_label == null:
+		return
+	_score_label.text = _num(score)
+	_level_label.text = str(level)
+	_lines_label.text = str(lines)
+	_time_label.text = _clock(elapsed)
+	_pieces_label.text = "%d pieces · %d four-line clears" % [pieces, tetrises]
+	if _best_label:
+		_best_label.text = _num(SaveManager.personal_best(mode)["score"])
+	if _goal_label:
+		_goal_label.text = "%d / %d" % [mini(lines, Branding.win_lines(mode)), Branding.win_lines(mode)]
+	if _play_holder != null and _play_row != null and not _touch_portrait():
+		# Growing score labels can widen the row; keep it centred on desktop.
+		var measured := _play_row.get_combined_minimum_size()
+		if measured != _play_holder.custom_minimum_size:
+			_play_holder.custom_minimum_size = measured
+
+
+func _num(n: int) -> String:
+	var s := str(maxi(n, 0))
+	var out := ""
+	var count := 0
+	for i in range(s.length() - 1, -1, -1):
+		out = s[i] + out
+		count += 1
+		if count % 3 == 0 and i > 0:
+			out = "," + out
+	return out
+
+
+## The NES draws the packed-BCD line counter directly: one tile for the high
+## byte, then the tens and units nibbles. Small counts therefore look like
+## "008"; after 999 the high byte shows tile values A-F.
+func _nes_lines_text() -> String:
+	var units := _nes_lines_lo & 0x0F
+	var tens := (_nes_lines_lo >> 4) & 0x0F
+	var high := "?"
+	if _nes_lines_hi < 10:
+		high = str(_nes_lines_hi)
+	elif _nes_lines_hi < 16:
+		high = "ABCDEF"[_nes_lines_hi - 10]
+	return "%s%d%d" % [high, tens, units]
+
+
+func _clock(seconds: float) -> String:
+	var total := int(seconds)
+	return "%02d:%02d" % [total / 60, total % 60]
+
+# ------------------------------------------------------------------ pause
+
+func _toggle_pause() -> void:
+	if state == "playing":
+		state = "paused"
+		_build_pause_overlay()
+	elif state == "paused":
+		state = "playing"
+		_clear_overlay()
+
+
+func _build_pause_overlay() -> void:
+	_clear_overlay()
+	_overlay.visible = true
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(center)
+	var panel := Ui.panel(Color("111b30"), 16, 26)
+	panel.custom_minimum_size = Vector2(440, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(14)
+	panel.add_child(box)
+	var title := Ui.title("PAUSED", 44)
+	box.add_child(title)
+	box.add_child(Ui.label("Score %s · Level %d · %s lines" % [_num(score), level, str(lines)], 17, Ui.MUTED))
+	box.add_child(Ui.spacer(10))
+
+	var resume := Ui.button("RESUME", 22)
+	resume.pressed.connect(_toggle_pause)
+	box.add_child(resume)
+
+	var restart := Ui.button("RESTART RUN", 20, false)
+	restart.pressed.connect(func() -> void: get_tree().reload_current_scene())
+	box.add_child(restart)
+
+	var quit := Ui.button("MAIN MENU", 20, false)
+	quit.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	box.add_child(quit)
+
+	resume.grab_focus()
+
+
+func _clear_overlay() -> void:
+	_overlay.visible = false
+	for child in _overlay.get_children():
+		child.queue_free()
+
+# -------------------------------------------------------------- game over
+
+func _game_over() -> void:
+	if state == "over":
+		return
+	state = "over"
+	if not _crash:
+		Audio.play("gameover")
+	_check_milestones()
+
+	var result := {
+		"mode": mode,
+		"score": score,
+		"level": level,
+		"lines": lines,
+		"duration": int(elapsed),
+		"date": Time.get_date_string_from_system(),
+		"tetrises": tetrises,
+		"tspins": tspins,
+		"combo": maxi(_max_combo, 0),
+		"pieces": pieces,
+	}
+	var report := SaveManager.record_game(result)
+
+	_over_pending = true
+	if mode == MODE_CLASSIC and not _crash:
+		# The NES draws a curtain down the playfield before showing the result.
+		_curtain_row = 0
+		_update_view()
+		var tween := create_tween()
+		tween.tween_method(_set_curtain, 0.0, 20.0, 1.35)
+		tween.tween_callback(func() -> void:
+			_over_pending = false
+			_show_game_over(report))
+	else:
+		_over_pending = false
+		_show_game_over(report)
+
+
+func _set_curtain(value: float) -> void:
+	_curtain_row = int(value)
+	if classic_view:
+		classic_view.curtain_row = _curtain_row
+		classic_view.queue_redraw()
+
+
+func _show_game_over(report: Dictionary) -> void:
+	_clear_overlay()
+	_overlay.visible = true
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.86)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(center)
+	var panel := Ui.panel(Color("111b30"), 18, 28)
+	panel.custom_minimum_size = Vector2(520, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(10)
+	panel.add_child(box)
+
+	var heading := "KILL SCREEN" if _crash else "GAME OVER"
+	box.add_child(Ui.title(heading, 40, Ui.BAD))
+	box.add_child(Ui.title(_num(score), 46, Ui.GOLD))
+
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 28)
+	grid.add_theme_constant_override("v_separation", 4)
+	_add_stat_row(grid, "Level", str(level))
+	_add_stat_row(grid, "Lines", str(lines))
+	_add_stat_row(grid, "Time", _clock(elapsed))
+	_add_stat_row(grid, "Pieces", str(pieces))
+	_add_stat_row(grid, "Four-line clears", str(tetrises))
+	_add_stat_row(grid, "T-spins", str(tspins))
+	var grid_center := CenterContainer.new()
+	grid_center.add_child(grid)
+	box.add_child(grid_center)
+
+	if report.get("new_best_score", false):
+		var best := Ui.label("NEW PERSONAL BEST!", 22, Ui.GOLD)
+		best.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(best)
+
+	if not _session_milestones.is_empty():
+		var names: Array[String] = []
+		for entry in _session_milestones:
+			names.append("• " + str(entry["title"]))
+		var ms := Ui.label("Milestones this run:\n" + "\n".join(names), 16, Ui.PURPLE)
+		ms.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(ms)
+
+	if bool(report.get("recorded", false)):
+		var saved := Ui.label("Recorded on the local leaderboard as %s." % SaveManager.player_name(), 14, Ui.MUTED)
+		saved.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(saved)
+	elif bool(report.get("accepted", false)):
+		var empty := Ui.label("No score to record for this run.", 14, Ui.MUTED)
+		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(empty)
+	else:
+		var rejected := Ui.label("This score failed the local sanity check and was not recorded.", 14, Ui.BAD)
+		rejected.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(rejected)
+
+	box.add_child(Ui.spacer(8))
+	var retry := Ui.button("RETRY", 22)
+	retry.pressed.connect(func() -> void: get_tree().reload_current_scene())
+	box.add_child(retry)
+	var menu := Ui.button("MAIN MENU", 20, false)
+	menu.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	box.add_child(menu)
+	retry.grab_focus()
+
+
+func _add_stat_row(grid: GridContainer, key: String, value: String) -> void:
+	grid.add_child(Ui.label(key, 16, Ui.MUTED))
+	var v := Ui.label(value, 16, Ui.TEXT)
+	v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	grid.add_child(v)
+
+# ----------------------------------------------------------- win / victory
+
+## Declares the run a victory once the mode's line goal is met. The run is not
+## stored yet: the victory overlay first asks which name belongs on the local
+## leaderboard (an existing one or a freshly typed one).
+func _win_game() -> void:
+	if state == "over" or state == "won":
+		return
+	state = "won"
+	_won = true
+	_win_recorded = false
+	_win_sync_id = ""
+	Audio.play("win")
+	_check_milestones()
+	_win_result = {
+		"mode": mode,
+		"score": score,
+		"level": level,
+		"lines": lines,
+		"duration": int(elapsed),
+		"date": Time.get_date_string_from_system(),
+		"tetrises": tetrises,
+		"tspins": tspins,
+		"combo": maxi(_max_combo, 0),
+		"pieces": pieces,
+		"won": true,
+	}
+	_show_win_overlay()
+
+
+func _show_win_overlay() -> void:
+	_clear_overlay()
+	_overlay.visible = true
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.88)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(center)
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(560, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(10)
+	panel.add_child(box)
+
+	box.add_child(Ui.title("RUN COMPLETE!", 42, Ui.GOLD))
+	box.add_child(Ui.label("%s — %d line goal reached" % [
+		Branding.mode_name(mode), Branding.win_lines(mode)], 15, Ui.ACCENT))
+	var score_row := CenterContainer.new()
+	score_row.add_child(Ui.label(_num(score), 46, Ui.GOLD))
+	box.add_child(score_row)
+
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 28)
+	grid.add_theme_constant_override("v_separation", 4)
+	_add_stat_row(grid, "Level", str(level))
+	_add_stat_row(grid, "Lines", str(lines))
+	_add_stat_row(grid, "Time", _clock(elapsed))
+	_add_stat_row(grid, "Pieces", str(pieces))
+	_add_stat_row(grid, "Four-line clears", str(tetrises))
+	_add_stat_row(grid, "T-spins", str(tspins))
+	var grid_center := CenterContainer.new()
+	grid_center.add_child(grid)
+	box.add_child(grid_center)
+
+	box.add_child(Ui.spacer(4))
+	_win_name_section = Ui.vbox(8)
+	box.add_child(_win_name_section)
+	_win_name_section.add_child(Ui.label("WHO GOES ON THE LOCAL LEADERBOARD?", 14, Ui.MUTED))
+	_win_name_section.add_child(Ui.wrapped(
+		"Pick a name you have used before, or type a new one. The win is attached to the chosen name.",
+		13, Ui.MUTED))
+
+	var names := SaveManager.known_names()
+	if not names.is_empty():
+		var pick := GridContainer.new()
+		pick.columns = 3
+		pick.add_theme_constant_override("h_separation", 8)
+		pick.add_theme_constant_override("v_separation", 8)
+		for known in names:
+			var b := Ui.button(known, 14, false, 160)
+			b.custom_minimum_size = Vector2(160, 38)
+			b.pressed.connect(func() -> void:
+				if _win_recorded or _win_name_field == null:
+					return
+				_win_name_field.text = known
+				_win_name_field.grab_focus())
+			pick.add_child(b)
+		_win_name_section.add_child(pick)
+
+	var entry_row := HBoxContainer.new()
+	entry_row.add_theme_constant_override("separation", 8)
+	_win_name_section.add_child(entry_row)
+	_win_name_field = LineEdit.new()
+	_win_name_field.text = SaveManager.player_name()
+	_win_name_field.max_length = SaveManager.MAX_NAME_LENGTH
+	_win_name_field.placeholder_text = "new or existing name"
+	_win_name_field.custom_minimum_size = Vector2(0, 42)
+	_win_name_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_win_name_field.add_theme_font_size_override("font_size", 17)
+	_win_name_field.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.1), 1, 10))
+	_win_name_field.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_LIGHT, 8, Ui.ACCENT, 1, 10))
+	_win_name_field.text_submitted.connect(_record_win)
+	entry_row.add_child(_win_name_field)
+	_win_save_btn = Ui.button("SAVE WIN", 16, true, 170)
+	_win_save_btn.custom_minimum_size = Vector2(170, 42)
+	_win_save_btn.pressed.connect(func() -> void: _record_win(_win_name_field.text))
+	entry_row.add_child(_win_save_btn)
+
+	_win_status = Ui.wrapped("", 13, Ui.MUTED)
+	_win_status.visible = false
+	box.add_child(_win_status)
+
+	box.add_child(Ui.spacer(4))
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 10)
+	box.add_child(actions)
+	var retry := Ui.button("PLAY AGAIN", 18, false, 220)
+	retry.custom_minimum_size = Vector2(220, 46)
+	retry.pressed.connect(func() -> void: get_tree().reload_current_scene())
+	actions.add_child(retry)
+	var menu := Ui.button("MAIN MENU", 18, false, 220)
+	menu.custom_minimum_size = Vector2(220, 46)
+	menu.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	actions.add_child(menu)
+
+	_win_name_field.grab_focus()
+
+
+func _record_win(chosen: String) -> void:
+	if _win_recorded or state != "won":
+		return
+	var clean := chosen.strip_edges()
+	if clean.is_empty():
+		if _win_status != null:
+			_win_status.visible = true
+			_win_status.text = "Type a name first — the win is not saved until a name is chosen."
+			_win_status.add_theme_color_override("font_color", Ui.BAD)
+		if _win_name_field != null:
+			_win_name_field.grab_focus()
+		return
+	var report := SaveManager.record_game(_win_result, clean)
+	if not bool(report.get("recorded", false)):
+		if _win_status != null:
+			_win_status.visible = true
+			_win_status.text = "This result could not be recorded (failed the local sanity check)."
+			_win_status.add_theme_color_override("font_color", Ui.BAD)
+		return
+	_win_recorded = true
+	var entry: Dictionary = report["entry"]
+	_win_sync_id = str(entry.get("sync_id", ""))
+	if _win_name_section != null:
+		_win_name_section.visible = false
+	if _win_status != null:
+		_win_status.visible = true
+		_win_status.add_theme_color_override("font_color", Ui.GOOD)
+		_win_status.text = "Saved to the local leaderboard as %s." % str(entry.get("name", clean))
+
+# --------------------------------------------------------------- milestones
+
+func _show_next_toast() -> void:
+	if _toast_queue.is_empty():
+		_toast_busy = false
+		return
+	_toast_busy = true
+	var entry: Dictionary = _toast_queue.pop_front()
+
+	var wrapper := CenterContainer.new()
+	wrapper.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	wrapper.offset_top = 62
+	wrapper.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_layer.add_child(wrapper)
+
+	var panel := Ui.panel(Color("1a1533"), 14, 18)
+	panel.add_theme_stylebox_override("panel", Ui.style(Color("241a44"), 14, Ui.PURPLE, 2, 18))
+	panel.custom_minimum_size = Vector2(560, 0)
+	wrapper.add_child(panel)
+	var box := Ui.vbox(4)
+	panel.add_child(box)
+
+	var header := Ui.label("HISTORICAL MILESTONE!", 14, Ui.GOLD)
+	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(header)
+	var title := Ui.label(str(entry["title"]), 26, Ui.TEXT)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var text := Ui.label(str(entry["text"]), 16, Ui.ACCENT)
+	text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(text)
+	var fact := Ui.label(str(entry["fact"]), 13, Ui.MUTED)
+	fact.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(fact)
+
+	panel.modulate.a = 0.0
+	Audio.play("milestone")
+	var tween := create_tween()
+	tween.tween_property(panel, "modulate:a", 1.0, 0.25)
+	tween.tween_interval(3.4)
+	tween.tween_property(panel, "modulate:a", 0.0, 0.45)
+	tween.tween_callback(func() -> void:
+		wrapper.queue_free()
+		_show_next_toast()
+	)
+
+
+# ------------------------------------------------------------------ ruleset
+
+func _show_ruleset() -> void:
+	if state == "over":
+		return
+	state = "paused"
+	_clear_overlay()
+	_overlay.visible = true
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.88)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(center)
+
+	var panel := Ui.panel(Color("111b30"), 16, 24)
+	panel.custom_minimum_size = Vector2(720, 0)
+	center.add_child(panel)
+
+	var box := Ui.vbox(8)
+	panel.add_child(box)
+	box.add_child(Ui.title("CLASSIC EDITION — RULES", 30, Ui.GOLD))
+	box.add_child(Ui.label("This game's own fixed-gravity rules", 15, Ui.ACCENT))
+
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 380)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+
+	var notes := Ui.vbox(6)
+	notes.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(notes)
+	for note in Ruleset.NOTES:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		notes.add_child(row)
+		row.add_child(Ui.label("•", 14, Ui.GOLD))
+		var text := Ui.label(note, 14, Ui.MUTED)
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(text)
+
+	var close := Ui.button("BACK TO GAME", 20, true, 320)
+	close.pressed.connect(_close_ruleset)
+	box.add_child(close)
+	close.grab_focus()
+
+
+func _close_ruleset() -> void:
+	_clear_overlay()
+	if state == "paused":
+		state = "playing"
+		_gravity_timer = 0.0
+		_lock_timer = 0.0

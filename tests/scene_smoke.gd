@@ -1,0 +1,948 @@
+extends Node
+
+## Headless scene smoke test. Boots every screen and drives a real game loop so
+## that UI construction, autoloads, input actions, saving and game over are
+## exercised together — not just the pure logic classes.
+##
+## Run with:
+##   godot --headless --path <project> res://tests/scene_smoke.tscn
+
+var _passed := 0
+var _failed := 0
+var _errors: Array[String] = []
+
+
+func _ready() -> void:
+	print("=== blockblockgo — scene smoke test ===")
+	await get_tree().process_frame
+	await _test_autoloads()
+	await _test_scenes_exist()
+	await _test_menu_screens()
+	await _test_champions_game()
+	await _test_classic_game()
+	await _test_impossible_game()
+	await _test_soft_drop_and_lock()
+	await _test_win_leaderboard()
+	await _test_audio_style()
+	await _test_touch_controls()
+	await _test_updater()
+	_finish()
+
+
+func _check(condition: bool, label: String) -> void:
+	if condition:
+		_passed += 1
+		print("  ok    ", label)
+	else:
+		_failed += 1
+		_errors.append(label)
+		push_error("FAILED: " + label)
+		print("  FAIL  ", label)
+
+
+func _frames(count: int) -> void:
+	for _i in range(count):
+		await get_tree().process_frame
+
+
+func _physics_frames(count: int) -> void:
+	for _i in range(count):
+		await get_tree().physics_frame
+
+
+## Instantiates a game as a sibling of the test root. Using change_scene_to_file
+## here would free the smoke-test scene itself, because it is the current scene.
+func _spawn_game(mode: String) -> Node:
+	GameScreen.start_mode = mode
+	var scene: PackedScene = load("res://scenes/game.tscn")
+	var game := scene.instantiate()
+	get_tree().root.add_child(game)
+	await _frames(4)
+	return game
+
+
+# ------------------------------------------------------------------ startup
+
+func _test_autoloads() -> void:
+	print("\n[autoloads]")
+	_check(SaveManager != null, "SaveManager autoload present")
+	_check(Audio != null, "Audio autoload present")
+	_check(SaveManager.data.has("settings"), "save data has settings")
+	_check(SaveManager.data.has("stats"), "save data has stats")
+	for action in SaveManager.ACTIONS:
+		_check(InputMap.has_action(action), "input action '%s' registered" % action)
+
+
+func _test_scenes_exist() -> void:
+	print("\n[scenes]")
+	for path in [
+		"res://scenes/main_menu.tscn",
+		"res://scenes/game.tscn",
+		"res://scenes/leaderboards.tscn",
+		"res://scenes/profile.tscn",
+		"res://scenes/statistics.tscn",
+		"res://scenes/settings.tscn",
+		"res://scenes/credits.tscn",
+		"res://scenes/milestones.tscn",
+	]:
+		_check(ResourceLoader.exists(path), "scene exists: " + path)
+
+
+# ------------------------------------------------------------- menu screens
+
+func _test_menu_screens() -> void:
+	print("\n[menu screens]")
+	SaveManager.set_setting("output_device", Audio.DEFAULT_OUTPUT_DEVICE)
+	for path in [
+		"res://scenes/leaderboards.tscn",
+		"res://scenes/profile.tscn",
+		"res://scenes/statistics.tscn",
+		"res://scenes/settings.tscn",
+		"res://scenes/credits.tscn",
+		"res://scenes/milestones.tscn",
+	]:
+		var scene: PackedScene = load(path)
+		_check(scene != null, "loads: " + path)
+		if scene == null:
+			continue
+		var node := scene.instantiate()
+		add_child(node)
+		await _frames(3)
+		_check(node.get("content") != null, "built content: " + path)
+		var content = node.get("content")
+		_check(content != null and content.get_child_count() > 0, "has children: " + path)
+		_check(_count_buttons(node) > 0, "has interactive buttons: " + path)
+		if path.ends_with("leaderboards.tscn"):
+			node._select_tab("classic")
+			await _frames(2)
+			var list_box = node.get("_list_box")
+			_check(list_box != null and list_box.get_child_count() > 0, "leaderboard tab switch rebuilds the list")
+			node._select_tab("impossible")
+			await _frames(2)
+			var found_impossible_tab := false
+			for b in node.get("_tab_bar").get_children():
+				if b is Button and str(b.text) == "IMPOSSIBLE":
+					found_impossible_tab = true
+			_check(found_impossible_tab, "leaderboard has an Impossible tab")
+			var has_online_tab := false
+			for b in node.get("_tab_bar").get_children():
+				if b is Button and str(b.text) == "ONLINE":
+					has_online_tab = true
+			_check(not has_online_tab, "leaderboard is local-only (no ONLINE tab)")
+		if path.ends_with("settings.tscn"):
+			var options: Dictionary = node.get("_music_options")
+			var previews: Dictionary = node.get("_music_preview_buttons")
+			_check(options.size() == 4 and previews.size() == 4, "settings has a music picker and preview button for every place")
+			var all_three := true
+			for context in ["menu", "champions", "classic", "impossible"]:
+				var picker: Variant = options.get(context)
+				if not picker is OptionButton or (picker as OptionButton).item_count != 3:
+					all_three = false
+			_check(all_three, "every place offers three music options")
+			var has_music_heading := false
+			for label in _all_labels(node):
+				if label.text.begins_with("MUSIC"):
+					has_music_heading = true
+			_check(has_music_heading, "settings has a music section")
+			SaveManager.set_setting("output_device", "Default")
+			var device_pick: Variant = node.get("_output_device_option")
+			_check(device_pick is OptionButton and (device_pick as OptionButton).item_count >= 1,
+				"settings has an output device picker")
+			if device_pick is OptionButton:
+				var pick := device_pick as OptionButton
+				_check(pick.get_item_metadata(0) == Audio.DEFAULT_OUTPUT_DEVICE
+					and str(pick.get_item_text(0)) == "System default",
+					"output device picker starts with System default")
+				_check(str(SaveManager.setting("output_device", "")) == Audio.DEFAULT_OUTPUT_DEVICE
+					and str(pick.get_item_metadata(pick.selected)) == Audio.DEFAULT_OUTPUT_DEVICE,
+					"output device picker shows the saved choice")
+				var all_devices_listed := true
+				for device in Audio.output_devices():
+					var found_device := false
+					for i in range(pick.item_count):
+						if str(pick.get_item_metadata(i)) == device:
+							found_device = true
+					if not found_device:
+						all_devices_listed = false
+				_check(all_devices_listed, "output device picker lists every device the driver offers")
+			SaveManager.set_setting("music_tracks", {"menu": 0, "champions": 0, "classic": 0, "impossible": 0})
+			var classic_pick: OptionButton = options.get("classic")
+			if classic_pick != null:
+				classic_pick.select(2)
+				classic_pick.item_selected.emit(2)
+				await _frames(1)
+				_check(Audio.selected_index("classic") == 2, "settings dropdown saves the chosen track")
+				_check(Audio.is_previewing("classic")
+					and Audio.music_player.stream == Audio._music_streams["classic"][2],
+					"choosing a track in settings previews it straight away")
+				var classic_preview: Button = previews.get("classic")
+				_check(classic_preview != null and classic_preview.text == "■", "the active preview button turns into a stop button")
+				if classic_preview != null:
+					classic_preview.pressed.emit()
+					await _frames(1)
+				_check(not Audio.is_previewing()
+					and Audio.music_player.stream == Audio._music_streams["menu"][0],
+					"the preview button stops the preview and restores the menu track")
+				if classic_preview != null:
+					classic_preview.pressed.emit()
+					await _frames(1)
+					_check(Audio.is_previewing("classic")
+						and Audio.music_player.stream == Audio._music_streams["classic"][2],
+						"the preview button replays that place's chosen track")
+			SaveManager.set_setting("music_tracks", {"menu": 0, "champions": 0, "classic": 0, "impossible": 0})
+		if path.ends_with("profile.tscn"):
+			var found_id := false
+			for label in _all_labels(node):
+				if label.text.contains(SaveManager.player_id()):
+					found_id = true
+			_check(found_id, "profile shows the permanent player id")
+			_check(SaveManager.player_id().length() >= 16, "player id is generated and stable")
+		node.queue_free()
+		await _frames(2)
+
+	# Main menu: verify the mode entry points exist and are wired.
+	var menu_scene: PackedScene = load("res://scenes/main_menu.tscn")
+	var menu := menu_scene.instantiate()
+	add_child(menu)
+	await _frames(3)
+	_check(_count_buttons(menu) >= 8, "main menu has every entry point")
+	var found_logo := false
+	for label in _all_labels(menu):
+		if label.text == "BLOCK" or label.text == "GO":
+			found_logo = true
+	_check(found_logo, "main menu shows the blockblockgo wordmark")
+	var found_impossible := false
+	for b in menu.find_children("*", "Button", true, false):
+		if b is Button and str(b.text) == "IMPOSSIBLE EDITION":
+			found_impossible = true
+	_check(found_impossible, "main menu has an Impossible Edition entry")
+	menu.queue_free()
+	await _frames(2)
+
+
+func _count_buttons(node: Node) -> int:
+	var count := 0
+	if node is Button:
+		count += 1
+	for child in node.get_children():
+		count += _count_buttons(child)
+	return count
+
+
+func _all_labels(node: Node) -> Array[Label]:
+	var out: Array[Label] = []
+	if node is Label:
+		out.append(node)
+	for child in node.get_children():
+		out.append_array(_all_labels(child))
+	return out
+
+
+# ------------------------------------------------------------------- games
+
+func _test_champions_game() -> void:
+	print("\n[champions edition]")
+	var fresh: int = int(SaveManager.stats().get("games", 0))
+	var game = await _spawn_game("champions")
+
+	_check(game is GameScreen, "game scene is a GameScreen")
+	if not game is GameScreen:
+		return
+	_check(game.mode == "champions", "champions mode selected")
+	_check(game.board != null, "board created")
+	_check(game.board.width == 10 and game.board.height == 20, "board is 10x20")
+	_check(game.piece_type != "", "first piece spawned")
+	_check(game.next_queue.size() >= 4, "next queue is filled")
+	_check(game._next_views.size() == 4, "four next previews")
+	_check(game._hold_view != null, "hold preview present")
+	_check(game.level == 1, "champions starts at level 1")
+	_check(game.view != null, "playfield view present")
+	var holder_min: Vector2 = game._play_holder.custom_minimum_size
+	_check(holder_min.x > 600 and holder_min.y > 300, "desktop play layout is measured and centred")
+
+	# Pause / resume overlay.
+	game._toggle_pause()
+	await _frames(2)
+	_check(game.state == "paused", "pause works")
+	_check(game._overlay.visible, "pause overlay visible")
+	game._toggle_pause()
+	await _frames(2)
+	_check(game.state == "playing", "resume works")
+	_check(not game._overlay.visible, "pause overlay cleared")
+
+	# Movement and rotation respond.
+	var start_x: int = game.piece_pos.x
+	_check(game._try_move(-1), "piece can move left")
+	_check(game.piece_pos.x == start_x - 1, "left move updated position")
+	game._try_rotate(1)
+	_check(game.piece_rot == 1, "rotation changes state")
+	game._try_rotate(-1)
+	_check(game.piece_rot == 0, "counter-rotation restores state")
+
+	# SRS wall kicks: an obstruction that a right-shift resolves.
+	game.board.reset()
+	game.piece_type = "I"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(0, 10)
+	game.board.cells[12][2] = 0
+	game._try_rotate(1)
+	_check(game.piece_rot == 1, "SRS rotation succeeds around an obstruction")
+	_check(game.piece_pos.x == -2, "SRS kicks the I-piece clear of the obstruction")
+
+	# Hold once per piece.
+	var held_before: String = game.hold_type
+	game._hold_piece()
+	_check(game.hold_type != held_before, "hold stores a piece")
+	_check(game.hold_used, "hold is locked until the next piece")
+
+	# Drive a real game: hard-drop pieces until the game ends.
+	var drops := 0
+	while game.state == "playing" and drops < 40:
+		game._hard_drop()
+		drops += 1
+		await _physics_frames(10)
+
+	_check(game.pieces > 0, "pieces were locked")
+	_check(drops >= 10, "multiple pieces dropped without errors")
+	_check(game.score >= 0, "score is a valid number")
+	_check(game.pieces == drops or game.state == "over", "each drop locked a piece")
+
+	if game.state != "over":
+		game._game_over()
+		await _frames(4)
+
+	_check(game.state == "over", "game over state reached")
+	_check(game._overlay.visible, "game over overlay visible")
+	_check(SaveManager.stats()["games"] == fresh + 1, "finished game recorded in stats")
+	var lb := SaveManager.leaderboard_for("champions")
+	_check(lb.size() > 0, "run appears on the champions leaderboard")
+	_check(SaveManager.data.has("milestones"), "milestone storage present")
+
+	game.queue_free()
+	await _frames(2)
+
+
+func _test_classic_game() -> void:
+	print("\n[classic edition]")
+	var game = await _spawn_game("classic")
+
+	_check(game is GameScreen, "classic game scene loaded")
+	if not game is GameScreen:
+		return
+	_check(game.mode == "classic", "classic mode selected")
+	_check(game.level == 0, "classic starts at level 0")
+	_check(game.classic_view != null, "classic view present")
+	_check(game._nes_next_id >= 0, "single next piece chosen")
+	_check(game._hold_view == null, "no hold display")
+	_check(game.piece_type != "", "piece spawned")
+	_check(game.view == null, "no modern playfield view")
+
+	# Classic Edition has no hard drop and no hold.
+	var score_before: int = game.score
+	game._hard_drop()
+	_check(game.score == score_before, "hard drop disabled in classic")
+	_check(game.piece_type != "", "piece unchanged after hard drop attempt")
+	var hold_before: String = game.hold_type
+	game._hold_piece()
+	_check(game.hold_type == hold_before, "hold disabled in classic")
+
+	# Rotation without kicks: a block in the rotated footprint must block the
+	# spin and leave the piece exactly where it was. SRS would kick here.
+	game.board.reset()
+	game.piece_type = "I"
+	game.piece_rot = 18  # NES I horizontal spawn orientation
+	game.piece_pos = Vector2i(8, 10)
+	game.board.cells[8][8] = 0
+	game._try_rotate(1)
+	_check(game.piece_rot == 18, "I-piece cannot kick off the obstruction")
+	_check(game.piece_pos == Vector2i(8, 10), "blocked rotation leaves position untouched")
+
+	# Gravity moves the piece within a second at level 0 (48 frames per row).
+	game.board.reset()
+	game.piece_type = "O"
+	game.piece_rot = 10  # NES O spawn orientation
+	game.piece_pos = Vector2i(5, 0)
+	game._nes_entry_hold = 0
+	game._nes_fall_timer = 0
+	var y_before: int = game.piece_pos.y
+	await _physics_frames(90)
+	_check(game.piece_pos.y > y_before or game.pieces > 0, "gravity advances the piece")
+
+	# Ruleset panel opens and closes.
+	game._show_ruleset()
+	await _frames(2)
+	_check(game._overlay.visible, "ruleset panel opens")
+	game._close_ruleset()
+	await _frames(2)
+	_check(not game._overlay.visible, "ruleset panel closes")
+	_check(game.state == "playing", "game resumes after ruleset")
+
+	game.queue_free()
+	await _frames(2)
+
+
+# ------------------------------------------------------ impossible mode
+
+func _test_impossible_game() -> void:
+	print("\n[impossible mode]")
+	var game = await _spawn_game("impossible")
+
+	_check(game is GameScreen, "impossible game scene loaded")
+	if not game is GameScreen:
+		return
+	_check(game.mode == "impossible", "impossible mode selected")
+	_check(game._modern(), "impossible uses modern rules")
+	_check(game.level == 1, "impossible starts at level 1")
+	_check(game._hold_view != null, "hold available in impossible")
+	_check(game.next_queue.size() >= 4, "next queue filled in impossible")
+	var imp_holder_min: Vector2 = game._play_holder.custom_minimum_size
+	_check(imp_holder_min.x > 600 and imp_holder_min.y > 300, "impossible desktop layout is measured and centred")
+	_check(game._lock_delay() == GameScreen.IMPOSSIBLE_LOCK_DELAY, "impossible lock delay is short")
+	_check(game._max_lock_resets() == GameScreen.IMPOSSIBLE_MAX_LOCK_RESETS, "impossible limits lock resets")
+	_check(game._gravity_interval() <= GameScreen.IMPOSSIBLE_GRAVITY_START + 0.001,
+		"impossible gravity starts steep")
+	_check(Branding.win_lines("impossible") == 50, "impossible win goal is 50 lines")
+	_check(Branding.WIN_LINES.has("classic") and Branding.WIN_LINES.has("champions")
+		and Branding.WIN_LINES.has("impossible"), "every mode has a win goal")
+
+	# In Impossible mode pressing Down (or S) slams the piece straight down
+	# instead of soft-dropping it one row at a time.
+	Input.action_release("soft_drop")
+	Input.action_release("hard_drop")
+	game.board.reset()
+	game._spawn_piece("O")
+	game.piece_pos = Vector2i(4, 0)
+	var pieces_before_down: int = game.pieces
+	var score_before_down: int = game.score
+	Input.action_press("soft_drop")
+	await _physics_frames(1)
+	Input.action_release("soft_drop")
+	await _physics_frames(1)
+	_check(game.pieces == pieces_before_down + 1, "pressing down in impossible hard-drops and locks the piece")
+	_check(game.board.cells[19][4] != -1 and game.board.cells[19][5] != -1,
+		"down-drop lands the piece on the floor")
+	_check(game.score >= score_before_down + 36, "down-drop awards hard-drop points")
+	_check(game.state == "playing" and game.piece_type != "", "a new piece spawns after the snap")
+
+	# Space still hard-drops as well.
+	game.board.reset()
+	game._spawn_piece("T")
+	game.piece_pos = Vector2i(4, 0)
+	var pieces_before_space: int = game.pieces
+	Input.action_press("hard_drop")
+	await _physics_frames(1)
+	Input.action_release("hard_drop")
+	await _physics_frames(1)
+	_check(game.pieces == pieces_before_space + 1, "Space hard-drops in impossible too")
+	_check(game.board.cells[19][4] != -1 or game.board.cells[19][5] != -1,
+		"hard-dropped piece is resting on the floor")
+
+	# Garbage rises from the bottom with holes and pushes the stack up.
+	game.board.reset()
+	game.piece_type = "I"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(3, 0)
+	game.board.cells[19][0] = 3
+	game.board.cells[18][4] = 5
+	game._garbage_interval = GameScreen.IMPOSSIBLE_GARBAGE_INTERVAL
+	game._garbage_timer = 0.001
+	game._tick_garbage(0.01)
+	await _frames(1)
+	_check(game.board.cells[18][0] == 3, "garbage rise pushes the stack up one row")
+	_check(game.board.cells[17][4] == 5, "second stack row shifts up too")
+	var filled := 0
+	for x in range(game.board.width):
+		if game.board.cells[19][x] != -1:
+			filled += 1
+	_check(filled >= 8 and filled <= 9, "garbage row is mostly filled with holes")
+	_check(game._garbage_timer > 0.0 and game._garbage_timer < GameScreen.IMPOSSIBLE_GARBAGE_INTERVAL,
+		"garbage timer resets for the next rise")
+	_check(game.state == "playing", "garbage rise keeps the run alive")
+
+	# A clock that runs out raises a row.
+	game.board.reset()
+	game.piece_type = "I"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(3, 0)
+	game._garbage_timer = 0.001
+	var wait_frames := 0
+	while wait_frames < 6 and game.board.cells[19][0] == -1 and game.board.cells[19][1] == -1:
+		await _physics_frames(1)
+		wait_frames += 1
+	var bottom_filled := 0
+	for x in range(game.board.width):
+		if game.board.cells[19][x] != -1:
+			bottom_filled += 1
+	_check(bottom_filled >= 8, "garbage timer raises a row during play")
+	_check(game._garbage_timer > 0.0, "garbage timer does not stay expired")
+
+	game.queue_free()
+	await _frames(2)
+
+
+# ------------------------------------------- soft drop / lock resets
+
+func _test_soft_drop_and_lock() -> void:
+	print("\n[soft drop and lock delay]")
+	var game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "champions game for soft drop test")
+		return
+
+	# Regression: switching from slow gravity to soft drop must not drain the
+	# accumulated gravity time and teleport the piece down many rows at once.
+	game.board.reset()
+	game._spawn_piece("O")
+	game.piece_pos = Vector2i(4, 0)
+	game._gravity_timer = 0.99
+	game._soft_held = false
+	Input.action_release("soft_drop")
+	Input.action_press("soft_drop")
+	await _physics_frames(1)
+	var after_one: int = game.piece_pos.y
+	_check(after_one - 0 <= 1, "soft drop does not teleport on the first frame (moved %d rows)" % (after_one - 0))
+	await _physics_frames(2)
+	var after_more: int = game.piece_pos.y
+	_check(after_more - after_one <= 2, "soft drop advances at most one row per step")
+	_check(after_more > after_one, "soft drop keeps descending after the switch")
+	Input.action_release("soft_drop")
+	await _physics_frames(1)
+
+	# Regression: moves and rotations while airborne must not spend lock resets.
+	game.board.reset()
+	game._spawn_piece("T")
+	game.piece_pos = Vector2i(4, 0)
+	game._lock_resets = 0
+	game._lock_timer = 0.0
+	for _i in range(8):
+		game._try_move(-1 if _i % 2 == 0 else 1)
+	_check(game._lock_resets == 0, "airborne moves do not consume lock resets")
+	_check(game._lock_timer == 0.0, "airborne moves leave the lock timer alone")
+
+	# Grounded moves and rotations reset the lock timer, up to the cap.
+	game.board.reset()
+	game._spawn_piece("O")
+	game.piece_pos = Vector2i(4, 18)
+	game._lock_timer = 0.4
+	game._lock_resets = 0
+	_check(game._is_grounded(), "O resting on the floor is grounded")
+	_check(game._try_move(1), "grounded O can slide right")
+	_check(game._lock_resets == 1, "grounded move spends one reset")
+	_check(game._lock_timer == 0.0, "grounded move resets the lock timer")
+	game._lock_timer = 0.4
+	for _i in range(GameScreen.MAX_LOCK_RESETS + 4):
+		game.piece_pos = Vector2i(4, 18)
+		game._try_move(1 if _i % 2 == 0 else -1)
+	_check(game._lock_resets == GameScreen.MAX_LOCK_RESETS, "lock resets stop at the cap")
+	game._lock_timer = 0.4
+	game.piece_pos = Vector2i(4, 18)
+	game._try_move(1)
+	_check(game._lock_timer == 0.4, "exhausted resets no longer refresh the lock timer")
+	game._lock_timer = 0.0
+
+	# Descending to a new row restores the lock window and resets.
+	game.board.reset()
+	game._spawn_piece("T")
+	game.piece_pos = Vector2i(4, 12)
+	game._lock_resets = 3
+	game._lock_timer = 0.45
+	_check(game._step_down(), "piece descends in open space")
+	_check(game._lock_resets == 0, "reaching a new row resets lock resets")
+	_check(game._lock_timer == 0.0, "reaching a new row resets the lock timer")
+
+	game.queue_free()
+	await _frames(2)
+
+
+# ------------------------------------------------ win and local leaderboard
+
+func _test_win_leaderboard() -> void:
+	print("\n[win and local leaderboard]")
+	var game = await _spawn_game("impossible")
+	if not game is GameScreen:
+		_check(false, "impossible game for win test")
+		return
+	game.board.reset()
+	game._spawn_piece("I")
+	game.piece_pos = Vector2i(3, 0)
+	game.score = 4321
+	game.lines = Branding.win_lines("impossible")
+	game._win_game()
+	await _frames(2)
+	_check(game.state == "won", "meeting the line goal wins the run")
+	_check(game._overlay.visible, "victory overlay is visible")
+	_check(game._win_name_field != null, "victory overlay offers a name field")
+	var known_buttons := 0
+	for b in game._win_name_section.find_children("*", "Button", true, false):
+		known_buttons += 1
+	_check(known_buttons >= 1, "victory overlay offers existing known names")
+	var found_goal := false
+	for label in _all_labels(game._overlay):
+		if label.text.contains("line goal reached"):
+			found_goal = true
+	_check(found_goal, "victory overlay announces the goal reached")
+
+	var before := SaveManager.leaderboard_for("impossible").size()
+	game._record_win("   ")
+	await _frames(1)
+	_check(SaveManager.leaderboard_for("impossible").size() == before, "blank name does not record the win")
+	_check(not game._win_recorded, "win stays unrecorded until a name is chosen")
+
+	game._record_win("Board Ace")
+	await _frames(1)
+	_check(game._win_recorded, "winning run is recorded under the chosen new name")
+	var entries := SaveManager.leaderboard_for("impossible")
+	_check(entries.size() == before + 1, "one entry appended for the win")
+	var top: Dictionary = entries[0]
+	var found_ace := false
+	for e in entries:
+		if str(e.get("name", "")) == "Board Ace":
+			found_ace = true
+			top = e
+	_check(found_ace, "chosen name is attached to the leaderboard entry")
+	_check(bool(top.get("won", false)), "winning entry is flagged as a win")
+	_check(SaveManager.known_names().has("Board Ace"), "new name is remembered for future wins")
+	_check(SaveManager.win_count() >= 1, "win count includes the victory")
+
+	game._record_win("Second Name")
+	_check(SaveManager.leaderboard_for("impossible").size() == before + 1, "a win is only recorded once")
+
+	var sid := str(top.get("sync_id", ""))
+	_check(SaveManager.rename_entry(sid, "Renamed Ace"), "stored run name can be renamed")
+	_check(str(top.get("name", "")) == "Renamed Ace", "rename updates the entry")
+	_check(SaveManager.known_names().has("Renamed Ace"), "renamed name is remembered")
+	game.queue_free()
+	await _frames(2)
+
+	# The leaderboard screen lists the new win under the Impossible tab.
+	var screen = load("res://scenes/leaderboards.tscn").instantiate()
+	add_child(screen)
+	await _frames(2)
+	screen._select_tab("impossible")
+	await _frames(2)
+	var listed := false
+	for label in _all_labels(screen.get("_list_box")):
+		if label.text == "Renamed Ace":
+			listed = true
+	_check(listed, "leaderboard screen lists the win by its chosen name")
+	screen.queue_free()
+	await _frames(2)
+
+
+# ------------------------------------------------------------- audio style
+
+func _test_audio_style() -> void:
+	print("\n[music per place]")
+	_check(Audio.music_player != null, "music player present")
+	var distinct: Dictionary = {}
+	var ranges := {"menu": [30.0, 50.0], "champions": [25.0, 31.0], "classic": [22.0, 29.0], "impossible": [19.0, 24.0]}
+	for context in ["menu", "champions", "classic", "impossible"]:
+		var list: Array = Audio._music_streams.get(context, [])
+		_check(list.size() == 3, "%s has three music options" % context)
+		var lengths: Array = []
+		for i in range(list.size()):
+			var stream: AudioStream = list[i]
+			_check(stream is AudioStreamOggVorbis and (stream as AudioStreamOggVorbis).loop,
+				"%s track %d is a looping OGG" % [context, i + 1])
+			distinct[stream] = true
+			lengths.append(stream.get_length())
+		if lengths.size() == 3:
+			var band: Array = ranges[context]
+			var in_band := true
+			for length in lengths:
+				if float(length) <= float(band[0]) or float(length) >= float(band[1]):
+					in_band = false
+			_check(in_band, "%s tracks all sit in that place's tempo range" % context)
+			_check(lengths[0] != lengths[1] and lengths[1] != lengths[2] and lengths[0] != lengths[2],
+				"%s options are three different tracks" % context)
+			_check(lengths[0] > 20.0 and lengths[1] > 20.0 and lengths[2] > 20.0,
+				"%s tracks are full-length loops" % context)
+	_check(distinct.size() == 12, "all twelve music options are distinct tracks")
+	_check(Audio.track_count("classic") == 3 and Audio.track_display("classic", 0).contains("8-bit"),
+		"classic options are labelled as 8-bit")
+	_check(Audio.track_display("impossible", 2).contains("darksynth"),
+		"impossible options are labelled as darksynth")
+
+	# Every place starts on its first (default) track.
+	var zeros := {"menu": 0, "champions": 0, "classic": 0, "impossible": 0}
+	SaveManager.set_setting("music_tracks", zeros)
+	_check(Audio.selected_index("menu") == 0 and Audio.selected_index("champions") == 0
+		and Audio.selected_index("classic") == 0 and Audio.selected_index("impossible") == 0,
+		"every place defaults to its first track")
+	Audio.set_music_context("menu")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["menu"][0], "home plays the laid-back lounge theme")
+	Audio.set_music_context("champions")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["champions"][0], "champions plays the pumped-up menu remix")
+	Audio.set_music_context("classic")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["classic"][0], "classic plays the 8-bit theme")
+	Audio.set_music_context("impossible")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["impossible"][0], "impossible plays the intense theme")
+
+	# Each place keeps its own choice independently of the others.
+	SaveManager.set_setting("music_tracks", {"menu": 2, "champions": 1, "classic": 2, "impossible": 1})
+	_check(Audio.selected_index("menu") == 2 and Audio.selected_index("champions") == 1
+		and Audio.selected_index("classic") == 2 and Audio.selected_index("impossible") == 1,
+		"per-place track choices are stored")
+	Audio.set_music_context("menu")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["menu"][2], "home follows its own chosen track")
+	Audio.set_music_context("champions")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["champions"][1], "champions follows its own chosen track")
+	Audio.set_music_context("classic")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["classic"][2], "classic follows its own chosen track")
+	Audio.set_music_context("impossible")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["impossible"][1], "impossible follows its own chosen track")
+
+	# Previews play a chosen track right away, then hand back to the screen.
+	Audio.set_music_context("menu")
+	await _frames(1)
+	Audio.preview_track("impossible")
+	await _frames(1)
+	_check(Audio.is_previewing("impossible") and Audio.is_previewing(), "previewing a place starts a preview")
+	_check(Audio.music_player.stream == Audio._music_streams["impossible"][1],
+		"preview plays that place's selected track")
+	_check(Audio.music_player.playing, "the preview is audible")
+	Audio._process(Audio.PREVIEW_SECONDS + 0.1)
+	await _frames(1)
+	_check(not Audio.is_previewing(), "a preview ends on its own")
+	_check(Audio.music_player.stream == Audio._music_streams["menu"][2],
+		"music returns to the current place after a preview")
+
+	# Picking an option saves it and plays it as a preview; the button can stop it.
+	Audio.select_track("classic", 1)
+	await _frames(1)
+	_check(Audio.selected_index("classic") == 1 and Audio.is_previewing("classic"),
+		"selecting a track saves it and previews it")
+	_check(Audio.music_player.stream == Audio._music_streams["classic"][1],
+		"selecting a track plays the new choice straight away")
+	Audio.stop_preview()
+	await _frames(1)
+	_check(not Audio.is_previewing() and Audio.music_player.stream == Audio._music_streams["menu"][2],
+		"stopping a preview restores the current place's music")
+
+	# Entering a game cancels any preview that was still running.
+	Audio.preview_track("menu", 1)
+	await _frames(1)
+	_check(Audio.is_previewing("menu"), "a menu preview can be started")
+	Audio.set_music_context("champions")
+	await _frames(1)
+	_check(not Audio.is_previewing() and Audio.music_player.stream == Audio._music_streams["champions"][1],
+		"changing place cancels a preview and plays that place's track")
+
+	# Output device routing: System default by default, real switches when the
+	# driver has more than one endpoint, and a safe fallback for stale names.
+	SaveManager.set_setting("output_device", "Default")
+	await _frames(1)
+	_check(Audio.active_output_device() == "Default" and AudioServer.get_output_device() == "Default",
+		"audio output follows the system default by default")
+	var offered := Audio.output_devices()
+	_check(offered.size() >= 1 and offered[0] == "Default", "output device list starts with System default")
+	var no_dupes := true
+	for i in range(offered.size()):
+		for j in range(i + 1, offered.size()):
+			if offered[i] == offered[j]:
+				no_dupes = false
+	_check(no_dupes, "output device list has no duplicates")
+	if AudioServer.get_driver_name() != "Dummy" and AudioServer.get_output_device_list().size() > 1:
+		var other := str(AudioServer.get_output_device_list()[1])
+		SaveManager.set_setting("output_device", other)
+		await _frames(2)
+		_check(Audio.active_output_device() == other and AudioServer.get_output_device() == other,
+			"choosing another output device routes audio to it")
+		_check(Audio.music_player.playing, "music keeps playing after switching output device")
+		SaveManager.set_setting("output_device", "Default")
+		await _frames(2)
+		_check(AudioServer.get_output_device() == "Default", "switching back to System default works")
+	else:
+		print("  note  headless dummy driver offers one output device; live device switch is covered by the desktop audio probe")
+	SaveManager.set_setting("output_device", "Imaginary DAC 9000")
+	await _frames(1)
+	_check(Audio.active_output_device() == "Default" and AudioServer.get_output_device() == "Default",
+		"an unplugged or unknown output device falls back to the system default")
+	_check(Audio.output_devices().has("Imaginary DAC 9000"),
+		"a saved-but-missing device stays visible in the list")
+	SaveManager.set_setting("output_device", "Default")
+	await _frames(1)
+	_check(Audio.active_output_device() == "Default" and AudioServer.get_output_device() == "Default",
+		"output device returns to the system default after the tests")
+
+	SaveManager.set_setting("music_tracks", zeros)
+	Audio.set_music_context("menu")
+	await _frames(1)
+	_check(Audio.music_player.stream == Audio._music_streams["menu"][0], "defaults return after the music tests")
+	_check(Audio._streams.has("win"), "win jingle exists")
+	_check(Audio._streams.has("garbage"), "garbage warning sound exists")
+
+
+# ------------------------------------------------------------------ touch
+
+func _test_touch_controls() -> void:
+	print("\n[touch controls]")
+	SaveManager.set_setting("touch_controls", "touch")
+	var game = await _spawn_game("champions")
+	_check(game is GameScreen, "touch game scene loaded")
+	if not game is GameScreen:
+		SaveManager.set_setting("touch_controls", "auto")
+		return
+	await _frames(2)
+
+	var touch = game.get("_touch")
+	_check(touch != null, "touch layer is created when enabled")
+	if touch == null:
+		game.queue_free()
+		SaveManager.set_setting("touch_controls", "auto")
+		return
+
+	var rects := {}
+	for b in touch.get("_buttons"):
+		rects[str(b["action"])] = b["rect"] as Rect2
+	for action in ["move_left", "move_right", "soft_drop", "rotate_cw", "hold", "hard_drop", "pause"]:
+		_check(rects.has(action), "touch button present: " + action)
+
+	# Hit-testing maps a point to the right button.
+	var left_rect: Rect2 = rects["move_left"]
+	_check(str(touch._hit(left_rect.get_center())["action"]) == "move_left", "touch hit-test finds the left button")
+	_check(touch._hit(Vector2(2, 2)).is_empty(), "touch hit-test ignores empty space")
+
+	# Mouse clicks drive the same buttons so the Android layout is testable on
+	# a desktop (Settings → On-screen controls → Always on).
+	var mouse_press := InputEventMouseButton.new()
+	mouse_press.button_index = MOUSE_BUTTON_LEFT
+	mouse_press.pressed = true
+	mouse_press.position = left_rect.get_center()
+	touch._input(mouse_press)
+	await _physics_frames(1)
+	_check(Input.is_action_pressed("move_left"), "mouse press activates the touch button")
+
+	var mouse_drag := InputEventMouseMotion.new()
+	mouse_drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mouse_drag.position = (rects["move_right"] as Rect2).get_center()
+	touch._input(mouse_drag)
+	await _physics_frames(1)
+	_check(Input.is_action_pressed("move_right") and not Input.is_action_pressed("move_left"),
+		"dragging a held mouse button swaps direction")
+
+	var mouse_release := InputEventMouseButton.new()
+	mouse_release.button_index = MOUSE_BUTTON_LEFT
+	mouse_release.pressed = false
+	mouse_release.position = (rects["move_right"] as Rect2).get_center()
+	touch._input(mouse_release)
+	await _physics_frames(1)
+	_check(not Input.is_action_pressed("move_right"), "mouse release lets go of the touch button")
+
+	# Android can synthesize mouse events from touches; those must not
+	# double-press buttons on top of the touch events.
+	var emulated := InputEventMouseButton.new()
+	emulated.button_index = MOUSE_BUTTON_LEFT
+	emulated.pressed = true
+	emulated.position = left_rect.get_center()
+	emulated.device = InputEvent.DEVICE_ID_EMULATION
+	touch._input(emulated)
+	await _physics_frames(1)
+	_check(not Input.is_action_pressed("move_left"), "emulated mouse-from-touch events are ignored")
+
+	# Held buttons drive the normal input actions, so DAS and rebinding apply.
+	game.board.reset()
+	game.piece_type = "T"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 8)
+	var x_before: int = game.piece_pos.x
+	touch._press("move_left")
+	await _physics_frames(2)
+	_check(Input.is_action_pressed("move_left"), "pressing a touch button presses its action")
+	_check(game.piece_pos.x < x_before, "touch moves the active piece")
+	touch._release("move_left")
+	await _physics_frames(1)
+	_check(not Input.is_action_pressed("move_left"), "releasing a touch button releases its action")
+
+	# Tap actions are held long enough for is_action_just_pressed to see them.
+	game.board.reset()
+	game.piece_type = "T"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 8)
+	touch._press("rotate_cw")
+	await _physics_frames(2)
+	_check(game.piece_rot != 0, "touch rotate turns the piece")
+	touch.release_all()
+
+	# Pause button drives the screen directly (no double toggle).
+	touch._press("pause")
+	await _frames(2)
+	_check(game.state == "paused", "touch pause pauses the run")
+	touch.release_all()
+	game._toggle_pause()
+	await _frames(2)
+	_check(game.state == "playing", "touch pause can be undone from the overlay")
+
+	game.queue_free()
+	await _frames(2)
+
+	# Classic Edition hides the buttons for mechanics it does not have.
+	var classic = await _spawn_game("classic")
+	if classic is GameScreen:
+		await _frames(2)
+		var ctouch = classic.get("_touch")
+		if ctouch != null:
+			var names := []
+			for b in ctouch.get("_buttons"):
+				names.append(str(b["action"]))
+			_check(names.has("rotate_cw"), "classic touch layer has rotate")
+			_check(not names.has("hold"), "classic touch layer has no hold")
+			_check(not names.has("hard_drop"), "classic touch layer has no hard drop")
+		else:
+			_check(false, "classic touch layer created")
+		classic.queue_free()
+		await _frames(2)
+
+	SaveManager.set_setting("touch_controls", "auto")
+	Input.action_release("move_left")
+	Input.action_release("move_right")
+	Input.action_release("soft_drop")
+
+
+# ------------------------------------------------------------------ updates
+
+func _test_updater() -> void:
+	print("\n[update checker]")
+	# With no repository set the checker must explain itself and stay offline.
+	# Once Branding.GITHUB_OWNER/REPO are filled in this branch is skipped; the
+	# network path is then exercised by a real release.
+	if not Branding.update_check_configured():
+		Updater.check(true)
+		await _frames(2)
+		_check(Updater.state == Updater.State.NOT_CONFIGURED, "unconfigured checker reports instead of guessing")
+		_check(Updater.status_line().to_lower().contains("not configured"), "status text explains the missing configuration")
+		_check(Updater.download_path.is_empty(), "nothing is downloaded while unconfigured")
+
+		var menu = load("res://scenes/main_menu.tscn").instantiate()
+		get_tree().root.add_child(menu)
+		await _frames(2)
+		_check(menu.get("_update_note") != null, "menu shows an update status line")
+		menu._on_check_updates()
+		await _frames(2)
+		_check(menu.get("_update_note").text.to_lower().contains("not configured"), "manual check explains the missing configuration")
+		menu.queue_free()
+		await _frames(2)
+	else:
+		print("  skip  update repository already configured; network path not tested offline")
+
+
+# -------------------------------------------------------------------- exit
+
+func _finish() -> void:
+	print("\n=== %d passed, %d failed ===" % [_passed, _failed])
+	# Leave the local save clean for the player: this run was only a test.
+	var path := ProjectSettings.globalize_path(SaveManager.SAVE_PATH)
+	if FileAccess.file_exists(SaveManager.SAVE_PATH):
+		DirAccess.remove_absolute(path)
+	if _failed > 0:
+		for e in _errors:
+			print("FAILED: ", e)
+	get_tree().quit(0 if _failed == 0 else 1)

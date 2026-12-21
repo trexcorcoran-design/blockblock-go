@@ -1,0 +1,18 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Export output
+build/
+
+# Local editor tooling (not part of the game)
+addons/godot_ai/
+
+# Signing + credential material must never be committed
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+

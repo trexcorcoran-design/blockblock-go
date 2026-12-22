@@ -101,6 +101,24 @@ static func button(text: String, size: int = 22, primary: bool = true, min_width
 	return b
 
 
+## Destructive action button (clearing data and the like): red-outlined, never
+## styled as the primary action on a screen.
+static func danger_button(text: String, size: int = 16, min_width: int = 220) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(min_width, 40)
+	b.add_theme_font_size_override("font_size", size)
+	b.add_theme_color_override("font_color", BAD)
+	b.add_theme_color_override("font_hover_color", Color("fecaca"))
+	b.add_theme_color_override("font_pressed_color", BAD)
+	b.add_theme_color_override("font_focus_color", BAD)
+	b.add_theme_stylebox_override("normal", style(Color("2a1520"), 10, Color(BAD, 0.45), 1, 10))
+	b.add_theme_stylebox_override("hover", style(Color("3d1c29"), 10, BAD, 1, 10))
+	b.add_theme_stylebox_override("pressed", style(Color("1f1018"), 10, BAD, 1, 10))
+	b.add_theme_stylebox_override("focus", style(Color("2a1520"), 10, Color("fecaca"), 2, 10))
+	return b
+
+
 static func vbox(separation: int = 12) -> VBoxContainer:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", separation)

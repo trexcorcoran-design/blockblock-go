@@ -60,12 +60,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.2.3"
-	Updater.release_notes = "• One-click updates: press UPDATE NOW and blockblockgo replaces itself and reopens\n• Your scores, names and settings are always kept\n• Small fixes and polish"
+	Updater.latest_version = "1.2.4"
+	Updater.release_notes = "• Settings clean-up: removed the old single player name, added one-press CLEAR LEADERBOARD and tidier layout\n• On-screen controls now default to Auto-detect\n• Your scores, names and settings are always kept"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.2.3-windows.zip"
-	Updater.asset_size = 44642090
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.3-windows.zip"
+	Updater.asset_name = "blockblockgo-1.2.4-windows.zip"
+	Updater.asset_size = 44651371
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.4-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame
@@ -74,6 +74,40 @@ func _ready() -> void:
 	upd_image.save_png("user://shot_update.png")
 	print("saved ", ProjectSettings.globalize_path("user://shot_update.png"))
 	menu.queue_free()
+	await get_tree().process_frame
+
+	# Extra shot: the Settings confirmation card for clearing the leaderboard.
+	var clear_scene: PackedScene = load("res://scenes/settings.tscn")
+	var clear_screen := clear_scene.instantiate()
+	get_tree().root.add_child(clear_screen)
+	for _i in range(6):
+		await get_tree().process_frame
+	clear_screen._ask_clear_leaderboard()
+	for _i in range(6):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var clear_image := get_viewport().get_texture().get_image()
+	clear_image.save_png("user://shot_settings_clear.png")
+	print("saved ", ProjectSettings.globalize_path("user://shot_settings_clear.png"))
+	clear_screen.queue_free()
+	await get_tree().process_frame
+
+	# Extra shot: the lower half of Settings — visual effects, leaderboard
+	# clearing, key bindings and the restore-defaults button.
+	var bottom_screen := clear_scene.instantiate()
+	get_tree().root.add_child(bottom_screen)
+	for _i in range(4):
+		await get_tree().process_frame
+	var bottom_scroll: ScrollContainer = bottom_screen.get("_scroll")
+	if bottom_scroll != null:
+		bottom_scroll.scroll_vertical = 100000
+	for _i in range(4):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var bottom_image := get_viewport().get_texture().get_image()
+	bottom_image.save_png("user://shot_settings_bottom.png")
+	print("saved ", ProjectSettings.globalize_path("user://shot_settings_bottom.png"))
+	bottom_screen.queue_free()
 	await get_tree().process_frame
 
 	# Extra shots: Classic Edition at a spread of levels, including the

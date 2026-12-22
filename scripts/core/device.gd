@@ -8,7 +8,22 @@ extends RefCounted
 ## gameplay scripts.
 
 ## Player preference stored in the save file: "auto", "touch" or "keyboard".
+## "auto" is the default: show the on-screen layer only when a touchscreen is
+## detected, so phones get buttons and desktops stay clean until asked.
 const PREF_KEY := "touch_controls"
+const PREF_AUTO := "auto"
+const PREF_TOUCH := "touch"
+const PREF_KEYBOARD := "keyboard"
+const PREFS: Array[String] = [PREF_AUTO, PREF_TOUCH, PREF_KEYBOARD]
+
+
+## Clamps any stored preference value to a known mode; missing or junk values
+## fall back to auto-detection.
+static func normalized_pref(value: Variant) -> String:
+	var text := str(value) if typeof(value) == TYPE_STRING else ""
+	if PREFS.has(text):
+		return text
+	return PREF_AUTO
 
 
 static func is_mobile() -> bool:
@@ -25,15 +40,15 @@ static func has_touchscreen() -> bool:
 
 ## True when the on-screen control layer should be shown.
 static func touch_ui() -> bool:
-	var pref := "auto"
+	var pref := PREF_AUTO
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree != null:
 		var sm := tree.root.get_node_or_null("SaveManager")
 		if sm != null:
-			pref = str(sm.call("setting", PREF_KEY, "auto"))
-	if pref == "touch":
+			pref = normalized_pref(sm.call("setting", PREF_KEY, PREF_AUTO))
+	if pref == PREF_TOUCH:
 		return true
-	if pref == "keyboard":
+	if pref == PREF_KEYBOARD:
 		return false
 	return has_touchscreen()
 

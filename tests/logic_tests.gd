@@ -249,7 +249,7 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.2.3" and Branding.VERSION_TAG == "v1.2.3", "version is 1.2.3")
+	_check(Branding.VERSION == "1.2.4" and Branding.VERSION_TAG == "v1.2.4", "version is 1.2.4")
 	_check(Branding.MODES == ["champions", "classic", "impossible"], "three playable modes in menu order")
 	_check(Branding.mode_name("impossible") == "Impossible Edition", "impossible mode has a display name")
 	_check(Branding.mode_short("impossible") == "IMPOSSIBLE", "impossible mode has a short label")
@@ -279,6 +279,14 @@ func _test_branding_modes_and_migration() -> void:
 	_check(not manager.data["settings"].has("music_style"), "the old single music style setting is gone")
 	_check(str(manager.data["settings"].get("output_device", "")) == "Default",
 		"new saves follow the system default audio output")
+	_check(str(manager.data["settings"].get("touch_controls", "")) == "auto",
+		"new saves default on-screen controls to auto-detect")
+	_check(Device.normalized_pref("auto") == "auto" and Device.normalized_pref("touch") == "touch"
+		and Device.normalized_pref("keyboard") == "keyboard",
+		"known on-screen control preferences are kept")
+	_check(Device.normalized_pref("sometimes") == "auto" and Device.normalized_pref(42) == "auto"
+		and Device.normalized_pref(null) == "auto",
+		"unknown on-screen control values fall back to auto-detect")
 	_check(manager.data["stats"]["best_score"].has("impossible"), "default stats include impossible")
 
 	# Simulate a pre-rename save and migrate it in place.
@@ -294,6 +302,7 @@ func _test_branding_modes_and_migration() -> void:
 	old["settings"].erase("music_tracks")
 	old["settings"]["music_style"] = "hyper"
 	old["settings"].erase("output_device")
+	old["settings"].erase("touch_controls")
 	manager.data = old
 	manager._migrate()
 	_check(manager.data["stats"]["best_score"].get("classic", -1) == 500, "original score migrates to classic")
@@ -308,7 +317,19 @@ func _test_branding_modes_and_migration() -> void:
 	_check(not manager.data["settings"].has("music_style"), "legacy music style is dropped on migration")
 	_check(str(manager.data["settings"].get("output_device", "")) == "Default",
 		"old saves gain the system default audio output")
+	_check(str(manager.data["settings"].get("touch_controls", "")) == "auto",
+		"old saves without an on-screen controls choice use auto-detect")
 	_check(manager.data["player"].has("names"), "old saves gain the names list")
+	old["settings"]["touch_controls"] = "keyboard"
+	manager.data = old
+	manager._migrate()
+	_check(str(manager.data["settings"]["touch_controls"]) == "keyboard",
+		"an explicit on-screen controls choice survives migration")
+	old["settings"]["touch_controls"] = "sometimes"
+	manager.data = old
+	manager._migrate()
+	_check(str(manager.data["settings"]["touch_controls"]) == "auto",
+		"a broken on-screen controls value falls back to auto-detect")
 
 	# Saved per-place choices survive, and broken values are made safe.
 	old["settings"]["music_tracks"] = {"menu": 2, "champions": 9, "classic": -3, "impossible": "loud"}

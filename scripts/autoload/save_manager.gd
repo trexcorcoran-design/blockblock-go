@@ -232,6 +232,10 @@ func _migrate() -> void:
 		settings["output_device"] = (raw_device as String).strip_edges()
 	else:
 		settings["output_device"] = "Default"
+	# On-screen controls: "auto" (detect a touchscreen) is the default. A
+	# missing, broken or unknown value falls back to auto; an explicit
+	# "touch" / "keyboard" choice survives.
+	settings["touch_controls"] = Device.normalized_pref(settings.get("touch_controls", Device.PREF_AUTO))
 	data["settings"] = settings
 
 
@@ -657,6 +661,23 @@ func leaderboard_for(mode: String) -> Array:
 				entry["sync"] = "local"
 			out.append(entry)
 	return out
+
+
+## Wipes every local leaderboard entry and resets the per-mode personal bests
+## shown beside the boards. Lifetime totals, milestones, saved names and
+## settings are kept. Returns how many leaderboard entries were removed.
+func clear_leaderboard() -> int:
+	var removed := int(data.get("leaderboard", []).size())
+	data["leaderboard"] = []
+	data["online"]["pending"] = []
+	var s := stats()
+	for bucket in ["best_score", "best_level", "best_lines"]:
+		var table: Dictionary = s.get(bucket, {})
+		for mode in Branding.MODES:
+			table[mode] = 0
+		s[bucket] = table
+	save()
+	return removed
 
 
 ## Number of recorded victories across every mode.

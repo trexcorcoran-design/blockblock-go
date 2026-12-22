@@ -25,6 +25,7 @@ func _ready() -> void:
 	await _test_win_leaderboard()
 	await _test_audio_style()
 	await _test_touch_controls()
+	await _test_settings_and_clear_leaderboard()
 	await _test_updater()
 	_finish()
 
@@ -991,9 +992,144 @@ func _test_touch_controls() -> void:
 		await _frames(2)
 
 	SaveManager.set_setting("touch_controls", "auto")
+	_check(Device.touch_ui() == Device.has_touchscreen(), "auto-detect mode follows whether a touchscreen is present")
 	Input.action_release("move_left")
 	Input.action_release("move_right")
 	Input.action_release("soft_drop")
+
+
+# ------------------------------------------- settings and clearing the board
+
+func _test_settings_and_clear_leaderboard() -> void:
+	print("\n[settings and clear leaderboard]")
+	var snapshot: Dictionary = SaveManager.data.duplicate(true)
+
+	# Fresh installs default the on-screen control layer to auto-detect.
+	var fresh = load("res://scripts/autoload/save_manager.gd").new()
+	fresh.data = fresh._default_data()
+	_check(str(fresh.data["settings"].get("touch_controls", "")) == "auto",
+		"new installs default on-screen controls to auto-detect")
+	fresh._migrate()
+	_check(str(fresh.data["settings"].get("touch_controls", "")) == "auto",
+		"migration keeps on-screen controls on auto-detect")
+	fresh.free()
+
+	SaveManager.set_setting("touch_controls", "auto")
+	var settings = load("res://scenes/settings.tscn").instantiate()
+	add_child(settings)
+	await _frames(3)
+
+	# The old single player-name field is gone from Settings.
+	var visible_line_edits := 0
+	for field in settings.find_children("*", "LineEdit", true, false):
+		# Dropdown popups carry their own hidden search box; only count real fields.
+		if field is LineEdit and (field as LineEdit).is_visible_in_tree():
+			visible_line_edits += 1
+	_check(visible_line_edits == 0, "settings has no player-name text field")
+	var has_player_name_section := false
+	for label in _all_labels(settings):
+		if label.text.to_upper().begins_with("PLAYER NAME"):
+			has_player_name_section = true
+	_check(not has_player_name_section, "settings no longer shows a PLAYER NAME section")
+
+	# On-screen controls picker: auto-detect is first and is what is saved.
+	var touch_opt: OptionButton = settings.get("_touch_option")
+	_check(touch_opt != null and touch_opt.item_count == 3, "settings has the on-screen controls picker")
+	if touch_opt != null:
+		_check(touch_opt.get_item_text(0).contains("Auto-detect") and touch_opt.selected == 0,
+			"auto-detect is the first and selected on-screen controls option")
+		var touch_hint: Label = settings.get("_touch_hint")
+		_check(touch_hint != null and touch_hint.text.begins_with("Auto-detect"),
+			"the hint explains what auto-detect currently does")
+		touch_opt.select(2)
+		touch_opt.item_selected.emit(2)
+		await _frames(1)
+		_check(str(SaveManager.setting("touch_controls", "")) == "keyboard",
+			"choosing Off saves the keyboard preference")
+		_check(touch_hint != null and touch_hint.text.begins_with("Off"), "the hint follows the chosen mode")
+		_check(not Device.touch_ui(), "Off hides on-screen controls even on a touchscreen")
+		touch_opt.select(1)
+		touch_opt.item_selected.emit(1)
+		await _frames(1)
+		_check(str(SaveManager.setting("touch_controls", "")) == "touch" and Device.touch_ui(),
+			"choosing Always on shows on-screen controls")
+		touch_opt.select(0)
+		touch_opt.item_selected.emit(0)
+		await _frames(1)
+		_check(str(SaveManager.setting("touch_controls", "")) == "auto", "choosing Auto-detect saves auto")
+		_check(Device.touch_ui() == Device.has_touchscreen(), "auto-detect follows the touchscreen check")
+
+	# Clear leaderboard: button exists, asks first, CANCEL keeps everything.
+	SaveManager.remember_name("Clear Test")
+	SaveManager.record_game({
+		"mode": "champions", "score": 1200, "level": 2, "lines": 10,
+		"duration": 30, "date": "2026-12-21", "won": false,
+	}, "Clear Test")
+	SaveManager.mark_milestone("champ_first_clear")
+	SaveManager.data["online"]["pending"] = [{"name": "Clear Test", "score": 1200}]
+	var before_entries := SaveManager.leaderboard_for("champions").size()
+	_check(before_entries > 0, "a leaderboard entry was seeded for the clear test")
+	var clear_button: Button = null
+	for b in settings.find_children("*", "Button", true, false):
+		if b is Button and str(b.text) == "CLEAR LEADERBOARD":
+			clear_button = b
+			break
+	_check(clear_button != null, "settings has a CLEAR LEADERBOARD button")
+	if clear_button != null:
+		clear_button.pressed.emit()
+	await _frames(2)
+	var overlay: Control = settings.get("_clear_overlay")
+	_check(overlay != null and is_instance_valid(overlay), "clearing asks for confirmation first")
+	_check(SaveManager.leaderboard_for("champions").size() == before_entries,
+		"nothing is deleted before confirming")
+	settings._close_clear_overlay()
+	await _frames(1)
+	_check(settings.get("_clear_overlay") == null and SaveManager.leaderboard_for("champions").size() == before_entries,
+		"cancelling the confirmation keeps the leaderboard")
+	# Confirm the clear.
+	settings._ask_clear_leaderboard()
+	await _frames(1)
+	settings._confirm_clear_leaderboard()
+	await _frames(1)
+	_check(settings.get("_clear_overlay") == null, "the confirmation closes after clearing")
+	_check(SaveManager.data["leaderboard"].is_empty(), "clear leaderboard removes every mode's entries")
+	_check(SaveManager.data["online"]["pending"].is_empty(),
+		"clear leaderboard drops queued submissions from the removed scores")
+	for mode in Branding.MODES:
+		var pb := SaveManager.personal_best(mode)
+		_check(int(pb["score"]) == 0 and int(pb["level"]) == 0 and int(pb["lines"]) == 0,
+			"clear leaderboard resets %s personal bests" % mode)
+	_check(SaveManager.win_count() == 0, "clear leaderboard resets the victory count")
+	_check(int(SaveManager.stats().get("games", 0)) > 0 and float(SaveManager.stats().get("time", 0.0)) > 0.0
+		and int(SaveManager.stats().get("lines", 0)) > 0,
+		"clear leaderboard keeps lifetime totals")
+	_check(SaveManager.known_names().has("Clear Test"), "clear leaderboard keeps saved names")
+	_check(bool(SaveManager.achieved_milestones().get("champ_first_clear", false)),
+		"clear leaderboard keeps milestones")
+	_check(str(SaveManager.setting("touch_controls", "")) == "auto", "clear leaderboard keeps settings")
+	var status: Label = settings.get("_clear_status")
+	_check(status != null and status.visible and status.text.begins_with("Leaderboard cleared"),
+		"settings confirms the leaderboard was cleared")
+
+	# The leaderboard screen reflects the empty boards.
+	var board = load("res://scenes/leaderboards.tscn").instantiate()
+	add_child(board)
+	await _frames(3)
+	var shows_empty := false
+	for label in _all_labels(board.get("_list_box")):
+		if label.text.contains("No Champions Edition scores yet"):
+			shows_empty = true
+	_check(shows_empty, "leaderboard screen shows the empty state after clearing")
+	board.queue_free()
+	await _frames(1)
+
+	settings.queue_free()
+	await _frames(2)
+
+	# Put the pre-test save back for the remaining tests.
+	SaveManager.data = snapshot
+	SaveManager.save()
+	SaveManager.apply_controls()
 
 
 # ------------------------------------------------------------------ updates

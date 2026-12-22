@@ -1,43 +1,31 @@
-# blockblockgo v1.2.3
+# blockblockgo v1.2.4
 
-A small update all about **updating**: press **UPDATE NOW** once and
-blockblockgo installs the new version and reopens by itself.
+A small clean-up update: **Settings is simpler**, on-screen controls default to
+**Auto-detect**, and there is one clear **CLEAR LEADERBOARD** button.
 
 ## What changed
 
-### One-press updates
+### Settings clean-up
 
-- **Press UPDATE NOW and that's it.** blockblockgo downloads the new version,
-  verifies it, replaces the old copy and reopens as the new version — no
-  folders to find, no files to unzip, no manual copying.
-- **On Windows the game closes, swaps itself and comes back.** A short
-  "Installing…" message appears, the window closes, and blockblockgo reopens in
-  the new version a moment later. If the game lives in a protected folder such
-  as `Program Files`, it says so before closing and tells you to move
-  `blockblockgo.exe` somewhere you own (such as the Desktop).
-- **On Android the verified update goes straight to the installer.** Tap
-  **UPDATE** on Android's prompt and the app reopens as the new version. The
-  first time, Android may ask you to allow "install unknown apps" for
-  blockblockgo — that switch belongs to your phone's settings. If the prompt
-  does not appear, press **INSTALL UPDATE** in the dialog to try again.
-- **Safer downloads.** Every update is checked against the SHA-256 fingerprint
-  GitHub publishes for the file. If it does not match, or the release has no
-  fingerprint, the file is deleted and never installed. The dialog tells you
-  why and offers TRY AGAIN.
-- **No accidental clicks while updating.** Once an update is under way, LATER
-  and RELEASE PAGE lock and the dialog shows download progress, then
-  "Installing…", until the game reopens. The menu footer shows the same
-  status.
-- **Updates never touch your stuff.** Scores, leaderboard names, settings and
-  milestones are kept exactly as they are. Leftover update files are cleaned
-  up on the next launch.
-
-### Smaller touches
-
-- The update dialog now shows the installed and latest version, the package
-  size and a reminder that scores, names and settings are kept.
-- Update failures are worded in plain language instead of raw error codes
-  wherever possible.
+- **Removed the old single Player Name field.** Names are chosen after every
+  finished run on the leaderboard name picker (up to 8 are saved), so the one
+  name box in Settings was redundant and is gone.
+- **CLEAR LEADERBOARD button.** Found in Settings → Leaderboard. It asks for
+  confirmation first (CANCEL is focused, so a stray Enter never wipes scores),
+  then removes every local leaderboard score and resets the personal bests
+  shown beside the boards. Lifetime totals, milestones, saved names and
+  settings are kept, and the dialog tells you when the board is cleared.
+- **On-screen controls default to Auto-detect.** The picker now reads
+  Auto-detect (default), Always on and Off (keyboard). Auto-detect shows the
+  on-screen buttons only on touchscreens (phones/tablets), and hides them on a
+  desktop without one. The hint under the picker explains what Auto-detect
+  currently does on your device. Existing explicit choices are kept, and old or
+  broken values fall back to Auto-detect.
+- **Tidier layout.** Settings now has a short subtitle, evenly spaced panels,
+  aligned sliders and dropdowns with one shared field style, a neat two-column
+  key-binding list, a full-width RESTORE DEFAULT CONTROLS button and separated
+  audio, controls and leaderboard groups. The main menu footer no longer shows
+  a single "PLAYER:" name.
 
 ## Everything in the game
 
@@ -64,10 +52,17 @@ blockblockgo installs the new version and reopens by itself.
 
 ## Updates
 
-- Checks the latest GitHub release at startup (silently) or on demand from
-  `CHECK FOR UPDATES`.
-- Releases come from `trexcorcoran-design/blockblock-go` and carry the Windows
-  zip, the Android APK and `SHA256SUMS.txt`.
+- Press **UPDATE NOW** once: the game downloads the new version, verifies it,
+  replaces the old copy and reopens as the new version — no files to move.
+- On Windows the game closes, swaps `blockblockgo.exe` and comes back by itself.
+  On Android the verified APK opens the system installer for one confirmation
+  tap (the first time, Android may ask you to allow "install unknown apps" for
+  blockblockgo).
+- Every update is checked against the SHA-256 fingerprint GitHub publishes for
+  the file; a mismatched or missing fingerprint is deleted and never installed.
+- Updates never touch saves, names or settings. Releases come from
+  `trexcorcoran-design/blockblock-go` and carry the Windows zip, the Android
+  APK and `SHA256SUMS.txt`.
 
 ## Checksums
 

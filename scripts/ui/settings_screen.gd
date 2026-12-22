@@ -1,7 +1,12 @@
 extends Screen
 
-## Settings: audio, visual effects, display and fully rebindable controls.
-## Every change is written to the save immediately.
+## Settings: audio, visual effects, display, fully rebindable controls and
+## local data. Every change is written to the save immediately.
+
+const TOUCH_MODES: Array[String] = ["auto", "touch", "keyboard"]
+const TOUCH_LABELS: Array[String] = ["Auto-detect (default)", "Always on", "Off (keyboard)"]
+const LABEL_WIDTH := 160
+const SIDE_CONTROL_WIDTH := 196
 
 var _binding_action := ""
 var _binding_buttons: Dictionary = {}
@@ -11,21 +16,31 @@ var _fullscreen_check: CheckButton
 var _music_options: Dictionary = {}
 var _music_preview_buttons: Dictionary = {}
 var _output_device_option: OptionButton
+var _touch_option: OptionButton
+var _touch_hint: Label
+var _clear_status: Label
+var _clear_overlay: Control
+var _scroll: ScrollContainer
 
 
 func _exit_tree() -> void:
 	Audio.stop_preview()
+	_close_clear_overlay()
 
 
 func _build_content() -> void:
 	var heading := Ui.title("SETTINGS", 40)
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	content.add_child(heading)
+	var subtitle := Ui.label("Audio, display, controls and local data — changes save automatically.", 14, Ui.MUTED)
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	content.add_child(subtitle)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content.add_child(scroll)
+	_scroll = scroll
 
 	var columns := HBoxContainer.new()
 	columns.add_theme_constant_override("separation", 14)
@@ -40,157 +55,102 @@ func _build_content() -> void:
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	columns.add_child(right)
 
-	# ------------------------------------------------------- player name
-	var name_panel := Ui.panel()
-	left.add_child(name_panel)
-	var name_box := Ui.vbox(6)
-	name_panel.add_child(name_box)
-	name_box.add_child(Ui.section("PLAYER NAME", 14))
-	var name_edit := LineEdit.new()
-	name_edit.text = SaveManager.player_name()
-	name_edit.max_length = SaveManager.MAX_NAME_LENGTH
-	name_edit.custom_minimum_size = Vector2(0, 40)
-	name_edit.add_theme_font_size_override("font_size", 16)
-	name_edit.add_theme_color_override("font_color", Ui.TEXT)
-	name_edit.add_theme_stylebox_override("normal", Ui.field_style(false))
-	name_edit.add_theme_stylebox_override("focus", Ui.field_style(true))
-	name_edit.text_submitted.connect(func(t: String) -> void: SaveManager.set_player_name(t))
-	name_edit.focus_exited.connect(func() -> void: SaveManager.set_player_name(name_edit.text))
-	name_box.add_child(name_edit)
+	_build_audio(left)
+	_build_visual(left)
+	_build_leaderboard_data(left)
+	_build_display(right)
+	_build_controls(right)
 
-	# ------------------------------------------------------------ audio
-	var audio_panel := Ui.panel()
-	left.add_child(audio_panel)
-	var audio_box := Ui.vbox(8)
-	audio_panel.add_child(audio_box)
-	audio_box.add_child(Ui.section("AUDIO", 14))
-	_slider(audio_box, "Music volume", "music")
-	_slider(audio_box, "Sound effects volume", "sfx")
-	_output_device_row(audio_box)
 
-	var music_heading := Ui.section("MUSIC — PICK A TRACK FOR EACH PLACE", 14)
-	audio_box.add_child(music_heading)
+# ------------------------------------------------------------ build: panels
+
+func _panel(parent: Container, title: String) -> VBoxContainer:
+	var p := Ui.panel()
+	parent.add_child(p)
+	var box := Ui.vbox(10)
+	p.add_child(box)
+	box.add_child(Ui.section(title, 14))
+	return box
+
+
+func _hint(text: String) -> Label:
+	var l := Ui.label(text, 12, Ui.MUTED)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return l
+
+
+func _divider(parent: Container) -> void:
+	var line := ColorRect.new()
+	line.color = Color(1, 1, 1, 0.08)
+	line.custom_minimum_size = Vector2(0, 1)
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(line)
+
+
+## Row whose label takes the remaining width, for right-aligned pickers.
+func _row(parent: Container, text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	parent.add_child(row)
+	var label := Ui.label(text, 15, Ui.TEXT)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(label)
+	return row
+
+
+## Row with a fixed-width label column so sliders, pickers and music rows all
+## line up on the left edge.
+func _fixed_row(parent: Container, text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	parent.add_child(row)
+	var label := Ui.label(text, 15, Ui.TEXT)
+	label.custom_minimum_size = Vector2(LABEL_WIDTH, 0)
+	row.add_child(label)
+	return row
+
+
+## One shared visual style for every dropdown in Settings.
+func _dropdown(min_width: int, font_size: int = 14, expand: bool = true) -> OptionButton:
+	var opt := OptionButton.new()
+	opt.custom_minimum_size = Vector2(min_width, 36)
+	if expand:
+		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt.add_theme_font_size_override("font_size", font_size)
+	opt.clip_text = true
+	opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
+	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
+	opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
+	opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
+	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.14), 1, 8))
+	return opt
+
+
+# --------------------------------------------------------------- build: audio
+
+func _build_audio(parent: Container) -> void:
+	var box := _panel(parent, "AUDIO")
+	_slider(box, "Music volume", "music")
+	_slider(box, "Sound effects volume", "sfx")
+	_output_device_row(box)
+	_divider(box)
+
+	box.add_child(Ui.section("MUSIC — PICK A TRACK FOR EACH PLACE", 13))
 	for context in SaveManager.MUSIC_CONTEXTS:
-		_music_row(audio_box, context)
+		_music_row(box, context)
 	Audio.preview_changed.connect(_refresh_music_buttons)
 	_refresh_music_buttons()
-	var music_hint := Ui.label("Every place has three on-theme tracks. Picking one saves it and plays it straight away; ▶ replays that place's choice for a few seconds.", 12, Ui.MUTED)
-	music_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	audio_box.add_child(music_hint)
+	box.add_child(_hint("Every place has three on-theme tracks. Picking one saves it and plays it straight away; ▶ replays that place's choice for a few seconds."))
+
+	_divider(box)
 	var test_sound := Ui.button("TEST SOUND", 14, false, 170)
 	test_sound.custom_minimum_size = Vector2(170, 36)
+	test_sound.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	test_sound.pressed.connect(func() -> void: Audio.test_sound())
-	audio_box.add_child(test_sound)
-	var test_hint := Ui.label("Press TEST SOUND to confirm your audio output. If you hear nothing, try another output device above, check the game isn't muted in the Windows Volume Mixer, and check the system volume.", 12, Ui.MUTED)
-	test_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	audio_box.add_child(test_hint)
-
-	# ----------------------------------------------------------- visual
-	var visual_panel := Ui.panel()
-	left.add_child(visual_panel)
-	var visual_box := Ui.vbox(8)
-	visual_panel.add_child(visual_box)
-	visual_box.add_child(Ui.section("VISUAL EFFECTS", 14))
-	_toggle(visual_box, "Background animation", "effects")
-
-	# ---------------------------------------------------------- display
-	var display_panel := Ui.panel()
-	right.add_child(display_panel)
-	var display_box := Ui.vbox(8)
-	display_panel.add_child(display_box)
-	display_box.add_child(Ui.section("DISPLAY", 14))
-
-	_toggle(display_box, "Fullscreen", "fullscreen")
-	var fullscreen_toggle := display_box.get_child(display_box.get_child_count() - 1)
-	for child in fullscreen_toggle.get_children():
-		if child is CheckButton:
-			_fullscreen_check = child
-
-	var res_row := HBoxContainer.new()
-	res_row.add_theme_constant_override("separation", 12)
-	display_box.add_child(res_row)
-	var res_label := Ui.label("Window size", 15, Ui.TEXT)
-	res_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	res_row.add_child(res_label)
-	var res_options := OptionButton.new()
-	res_options.custom_minimum_size = Vector2(180, 38)
-	res_options.add_theme_font_size_override("font_size", 15)
-	res_options.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
-	res_options.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
-	res_options.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
-	res_options.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
-	var current: Array = SaveManager.setting("resolution", [1280, 720])
-	for i in range(SaveManager.RESOLUTIONS.size()):
-		var r: Vector2i = SaveManager.RESOLUTIONS[i]
-		res_options.add_item("%d × %d" % [r.x, r.y], i)
-		if r.x == int(current[0]) and r.y == int(current[1]):
-			res_options.select(i)
-	res_options.item_selected.connect(func(index: int) -> void:
-		var r: Vector2i = SaveManager.RESOLUTIONS[index]
-		SaveManager.data["settings"]["fullscreen"] = false
-		if _fullscreen_check:
-			_fullscreen_check.set_pressed_no_signal(false)
-		SaveManager.set_setting("resolution", [r.x, r.y]))
-	res_row.add_child(res_options)
-
-	# ---------------------------------------------------------- controls
-	var controls_panel := Ui.panel()
-	right.add_child(controls_panel)
-	var controls_box := Ui.vbox(6)
-	controls_panel.add_child(controls_box)
-	controls_box.add_child(Ui.section("CONTROLS", 14))
-
-	var touch_row := HBoxContainer.new()
-	touch_row.add_theme_constant_override("separation", 12)
-	controls_box.add_child(touch_row)
-	var touch_label := Ui.label("On-screen controls", 15, Ui.TEXT)
-	touch_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	touch_row.add_child(touch_label)
-	var touch_opt := OptionButton.new()
-	touch_opt.custom_minimum_size = Vector2(180, 36)
-	touch_opt.add_theme_font_size_override("font_size", 14)
-	touch_opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
-	touch_opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
-	touch_opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
-	touch_opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
-	var touch_modes := ["auto", "touch", "keyboard"]
-	for i in range(touch_modes.size()):
-		touch_opt.add_item(["Auto (detect)", "Always on", "Off (keyboard)"][i], i)
-	touch_opt.select(maxi(0, touch_modes.find(str(SaveManager.setting("touch_controls", "auto")))))
-	touch_opt.item_selected.connect(func(index: int) -> void:
-		SaveManager.set_setting("touch_controls", touch_modes[index]))
-	touch_row.add_child(touch_opt)
-	var touch_hint := Ui.label("Always on shows the Android button layout on desktop too — every button responds to mouse clicks and drags, so the touch controls can be tested without a phone.", 12, Ui.MUTED)
-	touch_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	controls_box.add_child(touch_hint)
-
-	_capture_hint = Ui.label("Click a binding, then press any key or button.", 13, Ui.MUTED)
-	controls_box.add_child(_capture_hint)
-
-	for action in SaveManager.ACTIONS:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
-		controls_box.add_child(row)
-		var action_label := Ui.label(_action_label(action), 15, Ui.TEXT)
-		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(action_label)
-		var b := Ui.button(SaveManager.control_label(action), 14, false, 150)
-		b.custom_minimum_size = Vector2(150, 36)
-		b.pressed.connect(_begin_binding.bind(action))
-		row.add_child(b)
-		_binding_buttons[action] = b
-
-	var reset := Ui.button("RESTORE DEFAULT CONTROLS", 14, false, 300)
-	reset.pressed.connect(func() -> void:
-		SaveManager.data["settings"]["controls"] = {}
-		SaveManager.save()
-		SaveManager.apply_controls()
-		for action in _binding_buttons.keys():
-			_binding_buttons[action].text = SaveManager.control_label(action))
-	controls_box.add_child(reset)
-
-	_binding_status = Ui.label("", 13, Ui.GOOD)
-	controls_box.add_child(_binding_status)
+	box.add_child(test_sound)
+	box.add_child(_hint("Press TEST SOUND to confirm your audio output. If you hear nothing, try another output device above, check the game isn't muted in the Windows Volume Mixer, and check the system volume."))
 
 
 ## One row per place that plays music: a dropdown with that place's three
@@ -201,19 +161,9 @@ func _music_row(parent: Container, context: String) -> void:
 	row.add_theme_constant_override("separation", 8)
 	parent.add_child(row)
 	var place := Ui.label(Audio.context_label(context), 15, Ui.TEXT)
-	place.custom_minimum_size = Vector2(104, 0)
+	place.custom_minimum_size = Vector2(LABEL_WIDTH - 12, 0)
 	row.add_child(place)
-	var opt := OptionButton.new()
-	opt.custom_minimum_size = Vector2(220, 36)
-	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	opt.add_theme_font_size_override("font_size", 13)
-	opt.clip_text = true
-	opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
-	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
-	opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
-	opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
-	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.14), 1, 8))
+	var opt := _dropdown(0, 13)
 	for i in range(Audio.track_count(context)):
 		opt.add_item(Audio.track_display(context, i), i)
 	opt.select(Audio.selected_index(context))
@@ -222,8 +172,8 @@ func _music_row(parent: Container, context: String) -> void:
 		Audio.select_track(context, index))
 	row.add_child(opt)
 	_music_options[context] = opt
-	var preview := Ui.button("▶", 15, false, 40)
-	preview.custom_minimum_size = Vector2(40, 36)
+	var preview := Ui.button("▶", 15, false, 36)
+	preview.custom_minimum_size = Vector2(36, 36)
 	preview.tooltip_text = "Preview this track"
 	preview.pressed.connect(func() -> void:
 		if Audio.is_previewing(context):
@@ -239,21 +189,8 @@ func _music_row(parent: Container, context: String) -> void:
 ## and saves the choice. The list is refreshed whenever the popup opens so
 ## headphones plugged in while Settings is open show up straight away.
 func _output_device_row(parent: Container) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	parent.add_child(row)
-	var label := Ui.label("Output device", 15, Ui.TEXT)
-	label.custom_minimum_size = Vector2(180, 0)
-	row.add_child(label)
-	var opt := OptionButton.new()
-	opt.custom_minimum_size = Vector2(0, 36)
-	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	opt.add_theme_font_size_override("font_size", 13)
-	opt.add_theme_stylebox_override("normal", Ui.field_style(false, 8))
-	opt.add_theme_stylebox_override("hover", Ui.style(Ui.PANEL_HOVER, 8, Color(1, 1, 1, 0.24), 1, 8))
-	opt.add_theme_stylebox_override("focus", Ui.field_style(true, 8))
-	opt.add_theme_stylebox_override("pressed", Ui.style(Ui.PANEL_HOVER, 8, Ui.ACCENT, 1, 8))
-	opt.add_theme_stylebox_override("popup", Ui.style(Ui.PANEL, 8, Color(1, 1, 1, 0.14), 1, 8))
+	var row := _fixed_row(parent, "Output device")
+	var opt := _dropdown(0)
 	opt.tooltip_text = "Where the game sends its music and sound effects"
 	row.add_child(opt)
 	_output_device_option = opt
@@ -281,6 +218,188 @@ func _fill_output_devices() -> void:
 			opt.select(i)
 
 
+# ---------------------------------------------------- build: visual and data
+
+func _build_visual(parent: Container) -> void:
+	var box := _panel(parent, "VISUAL EFFECTS")
+	_toggle(box, "Background animation", "effects")
+
+
+func _build_leaderboard_data(parent: Container) -> void:
+	var box := _panel(parent, "LEADERBOARD")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	box.add_child(row)
+	var label := Ui.label("Local scores and personal bests", 15, Ui.TEXT)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(label)
+	var clear := Ui.danger_button("CLEAR LEADERBOARD", 13, 200)
+	clear.custom_minimum_size = Vector2(200, 38)
+	clear.tooltip_text = "Remove every local leaderboard score and personal best"
+	clear.pressed.connect(_ask_clear_leaderboard)
+	row.add_child(clear)
+	box.add_child(_hint("Removes every leaderboard score and personal best from this device. Lifetime totals, milestones, saved names and settings are kept."))
+	_clear_status = Ui.label("", 13, Ui.GOOD)
+	_clear_status.visible = false
+	box.add_child(_clear_status)
+
+
+## Shows a confirmation card before anything is deleted. Focus starts on
+## CANCEL so a stray Enter or gamepad press never wipes a leaderboard.
+func _ask_clear_leaderboard() -> void:
+	if _clear_overlay != null and is_instance_valid(_clear_overlay):
+		return
+	_clear_overlay = Control.new()
+	_clear_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_clear_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_clear_overlay)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_clear_overlay.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_clear_overlay.add_child(center)
+	var panel := Ui.panel(Color("111b30"), 16, 24)
+	panel.add_theme_stylebox_override("panel", Ui.style(Color("111b30"), 16, Color(Ui.BAD, 0.45), 1, 24))
+	panel.custom_minimum_size = Vector2(480, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(12)
+	panel.add_child(box)
+	box.add_child(Ui.title("CLEAR LEADERBOARD?", 30, Ui.BAD))
+	var body := _hint("Remove every score from the local leaderboards and reset the personal bests beside them? Lifetime totals, milestones, saved names and settings are kept. This cannot be undone.")
+	body.add_theme_font_size_override("font_size", 15)
+	body.add_theme_color_override("font_color", Ui.TEXT)
+	box.add_child(body)
+	box.add_child(Ui.spacer(4))
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 10)
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(buttons)
+	var cancel := Ui.button("CANCEL", 15, false, 170)
+	cancel.custom_minimum_size = Vector2(170, 44)
+	cancel.pressed.connect(_close_clear_overlay)
+	buttons.add_child(cancel)
+	var confirm_button := Ui.danger_button("CLEAR LEADERBOARD", 15, 230)
+	confirm_button.custom_minimum_size = Vector2(230, 44)
+	confirm_button.pressed.connect(_confirm_clear_leaderboard)
+	buttons.add_child(confirm_button)
+	cancel.grab_focus()
+
+
+func _close_clear_overlay() -> void:
+	if _clear_overlay != null and is_instance_valid(_clear_overlay):
+		_clear_overlay.queue_free()
+	_clear_overlay = null
+
+
+func _confirm_clear_leaderboard() -> void:
+	var removed := SaveManager.clear_leaderboard()
+	_close_clear_overlay()
+	if _clear_status != null:
+		_clear_status.visible = true
+		if removed > 0:
+			_clear_status.add_theme_color_override("font_color", Ui.GOOD)
+			_clear_status.text = "Leaderboard cleared (%d score%s removed). Saved names, milestones and settings were kept." % [removed, "" if removed == 1 else "s"]
+		else:
+			_clear_status.add_theme_color_override("font_color", Ui.MUTED)
+			_clear_status.text = "The leaderboard was already empty. Nothing was changed."
+
+
+# ------------------------------------------------------------- build: display
+
+func _build_display(parent: Container) -> void:
+	var box := _panel(parent, "DISPLAY")
+	_fullscreen_check = _toggle(box, "Fullscreen", "fullscreen")
+
+	var row := _row(box, "Window size")
+	var res_options := _dropdown(SIDE_CONTROL_WIDTH, 14, false)
+	var current: Array = SaveManager.setting("resolution", [1280, 720])
+	for i in range(SaveManager.RESOLUTIONS.size()):
+		var r: Vector2i = SaveManager.RESOLUTIONS[i]
+		res_options.add_item("%d × %d" % [r.x, r.y], i)
+		if r.x == int(current[0]) and r.y == int(current[1]):
+			res_options.select(i)
+	res_options.item_selected.connect(func(index: int) -> void:
+		var r: Vector2i = SaveManager.RESOLUTIONS[index]
+		SaveManager.data["settings"]["fullscreen"] = false
+		if _fullscreen_check:
+			_fullscreen_check.set_pressed_no_signal(false)
+		SaveManager.set_setting("resolution", [r.x, r.y]))
+	row.add_child(res_options)
+
+
+# ------------------------------------------------------------ build: controls
+
+func _build_controls(parent: Container) -> void:
+	var box := _panel(parent, "CONTROLS")
+
+	var touch_row := _row(box, "On-screen controls")
+	_touch_option = _dropdown(SIDE_CONTROL_WIDTH, 14, false)
+	for i in range(TOUCH_MODES.size()):
+		_touch_option.add_item(TOUCH_LABELS[i], i)
+	var saved_pref := Device.normalized_pref(SaveManager.setting(Device.PREF_KEY, Device.PREF_AUTO))
+	_touch_option.select(maxi(0, TOUCH_MODES.find(saved_pref)))
+	_touch_option.tooltip_text = "Auto-detect shows the on-screen buttons only on touchscreens"
+	_touch_option.item_selected.connect(func(index: int) -> void:
+		var chosen: String = TOUCH_MODES[clampi(index, 0, TOUCH_MODES.size() - 1)]
+		SaveManager.set_setting(Device.PREF_KEY, chosen)
+		if _touch_hint != null:
+			_touch_hint.text = _touch_hint_text(chosen))
+	touch_row.add_child(_touch_option)
+	_touch_hint = _hint(_touch_hint_text(saved_pref))
+	box.add_child(_touch_hint)
+
+	_divider(box)
+	_capture_hint = Ui.label("Click a binding, then press any key or button.", 13, Ui.MUTED)
+	box.add_child(_capture_hint)
+
+	var bindings := GridContainer.new()
+	bindings.columns = 2
+	bindings.add_theme_constant_override("h_separation", 10)
+	bindings.add_theme_constant_override("v_separation", 6)
+	bindings.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_child(bindings)
+	for action in SaveManager.ACTIONS:
+		var action_label := Ui.label(_action_label(action), 15, Ui.TEXT)
+		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bindings.add_child(action_label)
+		var b := Ui.button(SaveManager.control_label(action), 14, false, 150)
+		b.custom_minimum_size = Vector2(150, 36)
+		b.pressed.connect(_begin_binding.bind(action))
+		bindings.add_child(b)
+		_binding_buttons[action] = b
+
+	_divider(box)
+	var reset := Ui.button("RESTORE DEFAULT CONTROLS", 14, false, 0)
+	reset.custom_minimum_size = Vector2(0, 38)
+	reset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reset.pressed.connect(func() -> void:
+		SaveManager.data["settings"]["controls"] = {}
+		SaveManager.save()
+		SaveManager.apply_controls()
+		for action in _binding_buttons.keys():
+			_binding_buttons[action].text = SaveManager.control_label(action))
+	box.add_child(reset)
+
+	_binding_status = Ui.label("", 13, Ui.GOOD)
+	box.add_child(_binding_status)
+
+
+func _touch_hint_text(pref: String) -> String:
+	match pref:
+		"touch":
+			return "Always on: the on-screen buttons are shown everywhere. On desktop they respond to mouse clicks and drags, so the Android layout can be tested without a phone."
+		"keyboard":
+			return "Off: on-screen buttons are hidden. Play with the keyboard or a controller."
+	if Device.has_touchscreen():
+		return "Auto-detect: a touchscreen was found, so the on-screen buttons are shown."
+	return "Auto-detect: no touchscreen found, so on-screen buttons stay hidden. Choose Always on to show them and test them with a mouse."
+
+
+# ------------------------------------------------------------ shared controls
+
 func _refresh_music_buttons() -> void:
 	for context in _music_preview_buttons.keys():
 		var b: Variant = _music_preview_buttons[context]
@@ -307,39 +426,31 @@ func _action_label(action: String) -> String:
 
 
 func _slider(parent: Container, text: String, key: String) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	parent.add_child(row)
-	var label := Ui.label(text, 15, Ui.TEXT)
-	label.custom_minimum_size = Vector2(180, 0)
-	row.add_child(label)
+	var row := _fixed_row(parent, text)
 	var slider := HSlider.new()
 	slider.min_value = 0.0
 	slider.max_value = 1.0
 	slider.step = 0.01
 	slider.value = float(SaveManager.setting(key, 0.6))
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	slider.custom_minimum_size = Vector2(0, 28)
 	slider.value_changed.connect(func(v: float) -> void: SaveManager.set_setting(key, v))
 	row.add_child(slider)
 	var value := Ui.label("%d%%" % int(slider.value * 100.0), 14, Ui.MUTED)
-	value.custom_minimum_size = Vector2(48, 0)
+	value.custom_minimum_size = Vector2(44, 0)
 	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(value)
 	slider.value_changed.connect(func(v: float) -> void: value.text = "%d%%" % int(v * 100.0))
 
 
-func _toggle(parent: Container, text: String, key: String) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	parent.add_child(row)
-	var label := Ui.label(text, 15, Ui.TEXT)
-	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(label)
+func _toggle(parent: Container, text: String, key: String) -> CheckButton:
+	var row := _row(parent, text)
 	var check := CheckButton.new()
 	check.button_pressed = bool(SaveManager.setting(key, false))
 	check.toggled.connect(func(on: bool) -> void: SaveManager.set_setting(key, on))
 	row.add_child(check)
+	return check
 
 
 func _begin_binding(action: String) -> void:
@@ -352,6 +463,13 @@ func _begin_binding(action: String) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _clear_overlay != null and is_instance_valid(_clear_overlay):
+		if event is InputEventKey:
+			var overlay_key := event as InputEventKey
+			if overlay_key.pressed and not overlay_key.echo and overlay_key.keycode == KEY_ESCAPE:
+				_close_clear_overlay()
+				get_viewport().set_input_as_handled()
+		return
 	if _binding_action == "":
 		return
 	if event is InputEventKey and event.is_pressed() and not event.is_echo():

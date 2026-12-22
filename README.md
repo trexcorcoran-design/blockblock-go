@@ -34,7 +34,9 @@ screen asks who goes on the local leaderboard: pick one of the saved names
 new name and press **SAVE SCORE** / **SAVE WIN**. When all 8 slots are full, a
 new name replaces the oldest one. The leaderboard screen has separate local
 tabs for Champions, Classic and Impossible — everything is local, nothing is
-uploaded.
+uploaded. **Settings → Leaderboard → CLEAR LEADERBOARD** wipes every local
+score and personal best after a confirmation card; lifetime totals, milestones,
+saved names and settings are kept.
 
 ## Running
 
@@ -71,14 +73,17 @@ Edition the Down/S input skips soft drop entirely and hard-drops the piece to
 the floor; the on-screen single-arrow button shows the double-arrow snap icon
 there.
 
-On phones and tablets an on-screen control layer appears automatically: left/right,
-soft drop, rotate, and — whenever modern rules apply (Champions and Impossible) —
-hold and hard drop, plus a pause button. Every button is large enough to hold,
-multi-touch works (move while rotating), and the layout follows portrait or
-landscape. The same buttons respond to mouse clicks and drags, so the Android
-layout can be tested on a desktop: Settings → Controls → On-screen controls →
-Always on. Settings → Controls can also force the layer off. The gameplay
-rules are identical on every platform; only the controls and layout differ.
+On-screen controls default to **Auto-detect**: on phones and tablets an
+on-screen control layer appears automatically, and on desktops without a
+touchscreen it stays hidden. The layer has left/right, soft drop, rotate, and —
+whenever modern rules apply (Champions and Impossible) — hold and hard drop,
+plus a pause button. Every button is large enough to hold, multi-touch works
+(move while rotating), and the layout follows portrait or landscape. The same
+buttons respond to mouse clicks and drags, so the Android layout can be tested
+on a desktop: Settings → Controls → On-screen controls → Always on (Auto-detect
+stays the default; Off hides the layer everywhere). The hint under the picker
+says what Auto-detect currently does on the device. The gameplay rules are
+identical on every platform; only the controls and layout differ.
 
 ## Music
 
@@ -155,7 +160,7 @@ window title, credits and footers consistent. The current public name is
 **blockblockgo**, kept "for now" and easy to change again in one place (plus
 the window/export configuration in `project.godot` and `export_presets.cfg`).
 
-Versions use `MAJOR.MINOR.PATCH` (for example `1.2.3`). Small fixes, text edits
+Versions use `MAJOR.MINOR.PATCH` (for example `1.2.4`). Small fixes, text edits
 and visual tweaks bump the third digit (`1.2.0 → 1.2.1`); big updates and new
 features bump the second (`1.2.x → 1.3.0`). The full bump checklist lives in
 [docs/PUBLISHING.md](docs/PUBLISHING.md).
@@ -174,9 +179,11 @@ godot --headless --path . res://tests/scene_smoke.tscn
   Impossible runs, checks the soft-drop cap and lock-reset rules, the Impossible
   Down-to-snap hard drop and garbage rise, the finish-screen name picker and
   local leaderboard, per-mode music switching, touch and mouse controls,
-  save/record behaviour and the one-click updater (checksum refusals, dialog
-  lock while updating, stale-file cleanup, and a real run of the generated
-  Windows replace-and-relaunch helper).
+  save/record behaviour, the Settings clean-up (no single player-name field,
+  auto-detect default for on-screen controls, confirmed CLEAR LEADERBOARD) and
+  the one-click updater (checksum refusals, dialog lock while updating,
+  stale-file cleanup, and a real run of the generated Windows
+  replace-and-relaunch helper).
 
 Visual QA helper (writes PNGs to `user://`):
 

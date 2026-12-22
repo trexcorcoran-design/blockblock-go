@@ -143,9 +143,6 @@ func _build_content() -> void:
 	footer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content.add_child(footer)
 
-	var player := Ui.label("PLAYER: %s" % SaveManager.player_name(), 14, Ui.MUTED)
-	footer.add_child(player)
-
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer.add_child(spacer)

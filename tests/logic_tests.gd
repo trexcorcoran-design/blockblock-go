@@ -61,6 +61,10 @@ func _test_tetrominoes() -> void:
 					inside = false
 		_check(inside, "%s rotations fit a 4x4 box" % type)
 	_check(Tetromino.blocks("I", 0).size() == 4, "I spawn state has four blocks")
+	_check(Tetromino.blocks("T", 1) == Tetromino.blocks("T", 5),
+		"cached blocks wrap rotations the same way")
+	_check(Tetromino.nes_blocks(3) == Tetromino.nes_blocks(3 + Tetromino.NES_ORIENTATIONS.size()),
+		"cached NES blocks follow the orientation cycle")
 	_check(Tetromino.spawn_position("O") == Vector2i(4, -1), "O spawn column centred")
 
 
@@ -95,6 +99,14 @@ func _test_board() -> void:
 	b.place(blocks, Vector2i(pos.x, pos.y + distance), Tetromino.color_index("O"))
 	_check(b.cells[19][4] == Tetromino.color_index("O"), "O occupies bottom row")
 	_check(not b.can_place(blocks, Vector2i(pos.x, pos.y + distance + 1)), "cannot fall through floor")
+
+	var sig0 := b.cell_signature()
+	_check(sig0 == b.cell_signature(), "cell signature is stable for an unchanged board")
+	b.cells[3][7] = 4
+	var sig1 := b.cell_signature()
+	_check(sig1 != sig0 and sig1 == b.cell_signature(), "cell signature changes when a cell changes")
+	b.cells[3][7] = -1
+	_check(b.cell_signature() == sig0, "cell signature returns after undoing the change")
 
 
 func _test_line_clears() -> void:
@@ -249,7 +261,7 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.2.5" and Branding.VERSION_TAG == "v1.2.5", "version is 1.2.5")
+	_check(Branding.VERSION == "1.2.6" and Branding.VERSION_TAG == "v1.2.6", "version is 1.2.6")
 	_check(Branding.WEB_URL == "https://trexcorcoran-design.github.io/blockblock-go/",
 		"web version URL points at the GitHub Pages site")
 	_check(Branding.MODES == ["champions", "classic", "impossible"], "three playable modes in menu order")

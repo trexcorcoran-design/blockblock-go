@@ -25,6 +25,7 @@ func _ready() -> void:
 	await _test_win_leaderboard()
 	await _test_leaderboards_no_name_setter()
 	await _test_audio_style()
+	await _test_lite_music()
 	await _test_touch_controls()
 	await _test_settings_and_clear_leaderboard()
 	await _test_updater()
@@ -942,6 +943,92 @@ func _test_audio_style() -> void:
 	_check(Audio._streams.has("garbage"), "garbage warning sound exists")
 
 
+# ------------------------------------------------------- browser lite music
+
+func _test_lite_music() -> void:
+	print("\n[browser lite music]")
+	var want_menu: AudioStream = Audio._music_streams["menu"][2]
+	var want_champions: AudioStream = Audio._music_streams["champions"][1]
+	var want_classic: AudioStream = Audio._music_streams["classic"][2]
+	var want_impossible: AudioStream = Audio._music_streams["impossible"][1]
+	var zeros := {"menu": 0, "champions": 0, "classic": 0, "impossible": 0}
+	SaveManager.set_setting("music_tracks", zeros)
+	Audio.set_music_context("menu")
+	Audio.set_lite_mode(true)
+	await _frames(1)
+	_check(Audio.is_lite(), "lite mode reports active")
+
+	# Only the four fixed tracks are loaded in the browser build.
+	var lite_count := 0
+	for context in SaveManager.MUSIC_CONTEXTS:
+		lite_count += Audio._music_streams.get(context, []).size()
+	_check(lite_count == 4, "lite mode loads only four tracks in total")
+	_check(Audio._music_streams["menu"][0] == want_menu
+		and Audio._music_streams["champions"][0] == want_champions
+		and Audio._music_streams["classic"][0] == want_classic
+		and Audio._music_streams["impossible"][0] == want_impossible,
+		"lite mode keeps the four selected image tracks")
+	_check(Audio.selected_index("menu") == 2 and Audio.selected_index("champions") == 1
+		and Audio.selected_index("classic") == 2 and Audio.selected_index("impossible") == 1,
+		"lite mode uses the fixed track per place even when the save says otherwise")
+	_check(Audio.track_choices() == Audio.LITE_TRACKS, "lite track choices report the fixed map")
+
+	Audio.set_music_context("champions")
+	await _frames(1)
+	_check(Audio.music_player.stream == want_champions, "lite champions plays Turbo Stack")
+	Audio.set_music_context("classic")
+	await _frames(1)
+	_check(Audio.music_player.stream == want_classic, "lite classic plays Bit Runner")
+	Audio.set_music_context("impossible")
+	await _frames(1)
+	_check(Audio.music_player.stream == want_impossible, "lite impossible plays Meltdown")
+	Audio.set_music_context("menu")
+	await _frames(1)
+	_check(Audio.music_player.stream == want_menu, "lite home plays Midnight Drive")
+
+	# Pickers and previews are disabled in lite mode.
+	Audio.select_track("classic", 1)
+	Audio.preview_track("impossible")
+	await _frames(1)
+	_check(not Audio.is_previewing(), "lite mode ignores previews")
+	_check(Audio.selected_index("classic") == 2 and Audio.music_player.stream == want_menu,
+		"lite mode ignores track selection and keeps playing")
+	_check(Audio.music_player.playing, "lite music stays audible")
+
+	# Settings shows the fixed track list and builds no pickers/previews.
+	var settings = load("res://scenes/settings.tscn").instantiate()
+	add_child(settings)
+	await _frames(3)
+	var options: Dictionary = settings.get("_music_options")
+	var previews: Dictionary = settings.get("_music_preview_buttons")
+	_check(options.is_empty() and previews.is_empty(),
+		"lite settings has no music picker or preview buttons")
+	var found_heading := false
+	var fixed_names := 0
+	for label in _all_labels(settings):
+		if label.text.begins_with("MUSIC"):
+			found_heading = true
+		if label.text.contains("Midnight Drive") or label.text.contains("Turbo Stack") \
+				or label.text.contains("Bit Runner") or label.text.contains("Meltdown"):
+			fixed_names += 1
+	_check(found_heading, "lite settings still has a music section")
+	_check(fixed_names >= 4, "lite settings lists the fixed track for every place")
+	settings.queue_free()
+	await _frames(2)
+
+	Audio.set_lite_mode(false)
+	SaveManager.set_setting("music_tracks", zeros)
+	Audio.set_music_context("menu")
+	await _frames(1)
+	var restored := 0
+	for context in SaveManager.MUSIC_CONTEXTS:
+		restored += Audio._music_streams.get(context, []).size()
+	_check(restored == 12, "leaving lite mode restores the full music library")
+	_check(Audio.selected_index("classic") == 0, "leaving lite mode follows the saved choices again")
+	_check(Audio.music_player.stream == Audio._music_streams["menu"][0],
+		"menu default track returns after the lite tests")
+
+
 # ------------------------------------------------------------------ touch
 
 func _test_touch_controls() -> void:
@@ -1033,10 +1120,64 @@ func _test_touch_controls() -> void:
 	_check(game.piece_rot != 0, "touch rotate turns the piece")
 	touch.release_all()
 
-	# Pause button drives the screen directly (no double toggle).
+	# A quick tap is queued and still fires on the next game tick.
+	game.board.reset()
+	game.piece_type = "J"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 8)
+	touch._press("rotate_cw")
+	touch._release("rotate_cw")
+	await _physics_frames(1)
+	_check(game.piece_rot != 0, "a quick tap rotates on the next game tick")
+
+	# Taps queued behind a hard drop belong to the locked piece, never the next.
+	game.board.reset()
+	game._clearing = 0.0
+	game.piece_type = "T"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 4)
+	touch._press("hard_drop")
+	touch._press("rotate_cw")
+	await _physics_frames(1)
+	_check(game.pieces >= 1 and game.state == "playing" and game.piece_rot == 0,
+		"a tap queued with a hard drop does not touch the next piece")
+	touch.release_all()
+
+	# After a line clear the view shows the new piece and the cleared stack.
+	game.board.reset()
+	game._clearing = 0.0
+	for y in [18, 19]:
+		for x in range(10):
+			if x != 4 and x != 5:
+				game.board.cells[y][x] = 2
+	game.piece_type = "O"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 0)
+	touch._press("hard_drop")
+	await _physics_frames(1)
+	_check(game._clearing > 0.0, "clearing a line starts the short clear delay")
+	await _physics_frames(10)
+	_check(game._clearing <= 0.0 and game.view.piece_type == game.piece_type
+		and game.view.piece_blocks == game._blocks()
+		and game.view._stack_sig == game.board.cell_signature(),
+		"view shows the new piece and cleared stack after the line-clear delay")
+	touch.release_all()
+
+	# Hiding the touch layer releases a held button instead of leaving it stuck.
+	touch._press("move_left")
+	_check(Input.is_action_pressed("move_left"), "holding a touch button presses its action")
+	touch.visible = false
+	await _frames(1)
+	_check(not Input.is_action_pressed("move_left"), "hiding the touch layer releases held buttons")
+	await _physics_frames(1)
+
+	# Pause button drives the screen directly (no double toggle) and lets go of
+	# any button that was still held.
+	touch._press("move_left")
 	touch._press("pause")
 	await _frames(2)
 	_check(game.state == "paused", "touch pause pauses the run")
+	_check(not Input.is_action_pressed("move_left"), "pausing releases held touch buttons")
 	touch.release_all()
 	game._toggle_pause()
 	await _frames(2)

@@ -59,9 +59,24 @@ if (Test-Path $outDir) {
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 Write-Host "Exporting Web release..."
-& $Godot --headless --path $root --export-release "Web" "build/web/index.html"
-if ($LASTEXITCODE -ne 0) {
-	throw "Web export failed. Use the standard (non-.NET) Godot editor for Web: the .NET/Mono editor cannot export to Web."
+# Godot prints harmless Unicode warnings to stderr; capture the streams so
+# PowerShell 5.1 does not treat them as terminating errors, and check the exit
+# code plus the output files instead.
+$outLog = Join-Path $env:TEMP "blockblockgo_web_export.out.txt"
+$errLog = Join-Path $env:TEMP "blockblockgo_web_export.err.txt"
+$exportArgs = @(
+	"--headless",
+	"--path", "`"$root`"",
+	"--export-release", "`"Web`"",
+	"`"build/web/index.html`""
+)
+$proc = Start-Process -FilePath $Godot -ArgumentList $exportArgs -Wait -PassThru -NoNewWindow `
+	-RedirectStandardOutput $outLog -RedirectStandardError $errLog
+if ($proc.ExitCode -ne 0) {
+	if (Test-Path $errLog) {
+		Get-Content $errLog -Tail 20 | ForEach-Object { Write-Host "  $_" }
+	}
+	throw "Web export failed (exit $($proc.ExitCode)). Use the standard (non-.NET) Godot editor for Web: the .NET/Mono editor cannot export to Web."
 }
 
 foreach ($file in @("index.html", "index.js", "index.wasm", "index.pck")) {

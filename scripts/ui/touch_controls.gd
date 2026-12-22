@@ -9,10 +9,12 @@ extends Control
 ##    tapping "rotate" works.
 ##  * Mouse clicks and drags drive the same buttons, so the Android layout can
 ##    be tested on a desktop (Settings → On-screen controls → Always on).
-##  * Buttons drive the normal input actions, so gameplay, rebinding and the
-##    Classic/Champions rule differences are untouched.
-##  * One-shot actions are held for a short window. Pressing and releasing in
-##    the same event would make `is_action_just_pressed()` false.
+##  * Held actions (left, right, soft drop) drive the normal input actions, so
+##    DAS, soft-drop rules and rebinding are untouched.
+##  * One-shot actions (rotate, hold, hard drop, pause) are queued and consumed
+##    by GameScreen on its next physics tick. A quick tap can therefore never be
+##    lost to a long frame, and a tap aimed at a piece that just locked is never
+##    replayed on the next piece.
 ##  * Rects are recomputed from the control size, so the layout follows the
 ##    viewport in both portrait and landscape.
 
@@ -20,9 +22,11 @@ signal pause_pressed
 
 const PAD := 14.0
 const GAP := 10.0
+## Kept for reference; one-shot actions no longer rely on a hold timer.
 const HOLD_TIME := 0.08
 ## Mouse input shares the touch bookkeeping under a fixed pseudo-index.
 const MOUSE_ID := -1
+const MAX_QUEUED_TAPS := 16
 
 const FILL := Color(0.06, 0.10, 0.19, 0.58)
 const FILL_DOWN := Color(0.14, 0.55, 0.78, 0.72)
@@ -36,7 +40,7 @@ var mode := "champions"
 var _buttons: Array = []
 var _active := {}          # touch index -> action
 var _down := {}            # action -> true while a finger holds it
-var _tap_timers := {}      # action -> seconds until release
+var _taps: Array[String] = []  # one-shot actions waiting for the next game tick
 var _font: Font
 var _layout_size := Vector2.ZERO
 
@@ -52,7 +56,6 @@ func _ready() -> void:
 		_font = ThemeDB.fallback_font
 	resized.connect(_on_resized)
 	call_deferred("_build_layout")
-	set_process(true)
 
 
 func _on_resized() -> void:
@@ -66,15 +69,30 @@ func _notification(what: int) -> void:
 		release_all()
 
 
+func _exit_tree() -> void:
+	release_all()
+
+
 func release_all() -> void:
 	for action in _down.keys():
 		Input.action_release(action)
-	for action in _tap_timers.keys():
-		Input.action_release(action)
 	_down.clear()
-	_tap_timers.clear()
+	_taps.clear()
 	_active.clear()
 	queue_redraw()
+
+
+## Drops queued one-shot taps without touching held buttons. Used while the
+## game is paused or between pieces so stale taps never fire late.
+func clear_taps() -> void:
+	_taps.clear()
+
+
+## Hands the queued one-shot actions to GameScreen, oldest first.
+func take_taps() -> Array[String]:
+	var out := _taps
+	_taps = []
+	return out
 
 
 # ------------------------------------------------------------------ layout
@@ -113,19 +131,21 @@ func _build_layout() -> void:
 	# Pause, top-right, always reachable.
 	var pb := clampf(b * 0.52, 40.0, 56.0)
 	_buttons.append(_btn("pause", Rect2(s.x - PAD - pb, PAD, pb, pb), "pause"))
+	# Styleboxes are built once per layout instead of per button per repaint.
+	for entry in _buttons:
+		var rect: Rect2 = entry["rect"]
+		entry["style_up"] = _make_style(rect, false)
+		entry["style_down"] = _make_style(rect, true)
 	queue_redraw()
 
 
-func _process(delta: float) -> void:
-	if _tap_timers.is_empty():
-		return
-	for action in _tap_timers.keys():
-		_tap_timers[action] -= delta
-		if _tap_timers[action] <= 0.0:
-			Input.action_release(action)
-			_tap_timers.erase(action)
-			_down.erase(action)
-	queue_redraw()
+func _make_style(rect: Rect2, down: bool) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = FILL_DOWN if down else FILL
+	style.border_color = EDGE_DOWN if down else EDGE
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(int(minf(rect.size.x, rect.size.y) * 0.24))
+	return style
 
 
 func _hit(pos: Vector2) -> Dictionary:
@@ -138,15 +158,18 @@ func _hit(pos: Vector2) -> Dictionary:
 # ------------------------------------------------------------------- input
 
 func _input(event: InputEvent) -> void:
-	if not visible:
-		return
+	# Releases are always honoured, even if the layer was hidden while a finger
+	# was down (pause, game over), so an action can never stay stuck.
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
 		if touch.pressed:
-			_press_at(touch.index, touch.position)
+			if visible:
+				_press_at(touch.index, touch.position)
 		else:
 			_release_at(touch.index)
 	elif event is InputEventScreenDrag:
+		if not visible:
+			return
 		var drag := event as InputEventScreenDrag
 		_drag_to(drag.index, drag.position)
 	elif event is InputEventMouseButton:
@@ -158,10 +181,13 @@ func _input(event: InputEvent) -> void:
 		if mouse.device == InputEvent.DEVICE_ID_EMULATION:
 			return
 		if mouse.pressed:
-			_press_at(MOUSE_ID, mouse.position)
+			if visible:
+				_press_at(MOUSE_ID, mouse.position)
 		else:
 			_release_at(MOUSE_ID)
 	elif event is InputEventMouseMotion:
+		if not visible:
+			return
 		var motion := event as InputEventMouseMotion
 		if motion.device == InputEvent.DEVICE_ID_EMULATION:
 			return
@@ -221,26 +247,24 @@ func _is_tap(action: String) -> bool:
 
 
 func _press(action: String) -> void:
+	_down[action] = true
 	if action == "pause":
-		# The pause button drives the screen directly. Pressing the input action
-		# as well would toggle the game twice in the same frame.
-		_down[action] = true
-		_tap_timers[action] = HOLD_TIME
+		# The pause button drives the screen directly; it is not an input action.
 		pause_pressed.emit()
 		return
 	if _is_tap(action):
-		_down[action] = true
-		_tap_timers[action] = HOLD_TIME
-		Input.action_press(action)
+		# One-shot actions are queued for the game loop instead of being faked
+		# through Input for a timer window.
+		if _taps.size() < MAX_QUEUED_TAPS:
+			_taps.append(action)
 		return
-	_down[action] = true
 	Input.action_press(action)
 
 
 func _release(action: String) -> void:
 	_down.erase(action)
-	if _tap_timers.has(action):
-		return  # the timer owns the release
+	if _is_tap(action):
+		return
 	Input.action_release(action)
 
 
@@ -252,16 +276,12 @@ func _draw() -> void:
 	_build_layout()
 	for b in _buttons:
 		var action := str(b["action"])
-		_draw_button(b["rect"] as Rect2, str(b["glyph"]), _down.has(action))
+		var down := _down.has(action)
+		var style: StyleBoxFlat = b["style_down"] if down else b["style_up"]
+		_draw_button(b["rect"] as Rect2, str(b["glyph"]), down, style)
 
 
-func _draw_button(rect: Rect2, glyph: String, down: bool) -> void:
-	var style := StyleBoxFlat.new()
-	style.bg_color = FILL_DOWN if down else FILL
-	style.border_color = EDGE_DOWN if down else EDGE
-	style.set_border_width_all(2)
-	var radius := int(minf(rect.size.x, rect.size.y) * 0.24)
-	style.set_corner_radius_all(radius)
+func _draw_button(rect: Rect2, glyph: String, down: bool, style: StyleBoxFlat) -> void:
 	draw_style_box(style, rect)
 
 	var ink := INK_DOWN if down else INK

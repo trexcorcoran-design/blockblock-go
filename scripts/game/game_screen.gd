@@ -151,15 +151,30 @@ var _play_holder: Control
 var _play_subject: Control
 var _play_center: CenterContainer
 
+# Cached per-scene facts and HUD values. Recomputing these every tick (layout
+# measurement, personal-best lookups, label text) was needless churn on the web.
+var _touch_ui := false
+var _best_cache := 0
+var _hud_score := -1
+var _hud_level := -1
+var _hud_lines := -1
+var _hud_time := ""
+var _hud_pieces := -1
+var _hud_tetrises := -1
+var _hud_best_text := ""
+var _hud_goal_now := -1
+var _hud_goal_target := -1
+
 
 func _ready() -> void:
 	mode = start_mode if start_mode in [MODE_CLASSIC, MODE_CHAMPIONS, MODE_IMPOSSIBLE] else MODE_CHAMPIONS
 	level = 0 if mode == MODE_CLASSIC else 1
+	_touch_ui = Device.touch_ui()
 	Audio.set_music_context(mode)
 
 	board = Board.new(CLASSIC_FIELD_W, CLASSIC_FIELD_H)
 	_build_ui()
-	if Device.touch_ui():
+	if _touch_ui:
 		_add_touch_controls()
 		get_viewport().size_changed.connect(_apply_touch_layout)
 		_apply_touch_layout.call_deferred()
@@ -167,6 +182,16 @@ func _ready() -> void:
 	if _overlay != null and _overlay.get_parent() == self:
 		move_child(_overlay, get_child_count() - 1)
 	_start_game()
+
+
+func _exit_tree() -> void:
+	_release_touch()
+
+
+## Drops every held touch button and queued tap (pause, game over, leaving).
+func _release_touch() -> void:
+	if _touch != null and is_instance_valid(_touch):
+		_touch.release_all()
 
 
 ## True for every mode that uses the modern rules (Champions and Impossible).
@@ -212,6 +237,18 @@ func _start_game() -> void:
 	_win_result = {}
 	_garbage_timer = IMPOSSIBLE_GARBAGE_FIRST
 	_soft_held = false
+	_move_dir = 0
+	_move_timer = 0.0
+	_best_cache = int(SaveManager.personal_best(mode).get("score", 0))
+	_hud_score = -1
+	_hud_level = -1
+	_hud_lines = -1
+	_hud_time = ""
+	_hud_pieces = -1
+	_hud_tetrises = -1
+	_hud_best_text = ""
+	_hud_goal_now = -1
+	_hud_goal_target = -1
 	if mode == MODE_CLASSIC:
 		_nes_lfsr = 0x8988
 		_nes_spawn_count = 0
@@ -234,6 +271,8 @@ func _start_game() -> void:
 		while next_queue.size() < 5:
 			next_queue.append(_bag_piece())
 	_spawn_next()
+	_update_view()
+	_update_hud()
 
 # ------------------------------------------------------------------- setup
 
@@ -241,7 +280,7 @@ func _start_game() -> void:
 ## is wide.
 func _touch_portrait() -> bool:
 	var vs := get_viewport_rect().size
-	return Device.touch_ui() and vs.y > vs.x
+	return _touch_ui and vs.y > vs.x
 
 
 ## Positions and scales the play area for touch layouts. Called deferred (the
@@ -522,6 +561,8 @@ func _nes_pick() -> int:
 	return _nes_prev_id
 
 
+## Spawns the next piece. The caller refreshes the view/HUD at the end of the
+## tick (or right after) so a spawn never triggers a duplicate redraw.
 func _spawn_next() -> void:
 	if mode == MODE_CLASSIC:
 		if _nes_next_id < 0:
@@ -529,8 +570,6 @@ func _spawn_next() -> void:
 		var oid := _nes_next_id
 		_nes_next_id = _nes_pick()
 		_spawn_nes(oid)
-		_update_view()
-		_update_hud()
 		return
 	_refresh_queue()
 	if next_queue.is_empty():
@@ -538,8 +577,6 @@ func _spawn_next() -> void:
 	var piece: String = next_queue.pop_front()
 	_refresh_queue()
 	_spawn_piece(piece)
-	_update_view()
-	_update_hud()
 
 
 func _spawn_nes(orientation: int) -> void:
@@ -564,6 +601,10 @@ func _spawn_piece(type: String) -> void:
 	_lock_timer = 0.0
 	_lock_resets = 0
 	_gravity_timer = 0.0
+	# A held direction starts fresh on the new piece (immediate one-cell shift,
+	# fresh DAS delay) instead of continuing the previous piece's repeat timer.
+	_move_dir = 0
+	_move_timer = 0.0
 	if not board.can_place(_blocks(), piece_pos):
 		_game_over()
 
@@ -654,7 +695,7 @@ func _hold_piece() -> void:
 		var incoming := hold_type
 		hold_type = outgoing
 		_spawn_piece(incoming)
-		_update_view()
+	_update_view()
 
 
 func _tspin_kind() -> int:
@@ -698,12 +739,19 @@ func _cell_blocked(cell: Vector2i) -> bool:
 # ------------------------------------------------------------- core loop
 
 func _physics_process(delta: float) -> void:
-	if _touch != null:
-		_touch.visible = state == "playing"
+	# Show the layer only while playing; hiding it also releases every held
+	# button and drops queued taps so nothing stays stuck across a pause.
+	var want_touch := state == "playing"
+	if _touch != null and _touch.visible != want_touch:
+		_touch.visible = want_touch
+		if not want_touch:
+			_touch.release_all()
 	if Input.is_action_just_pressed("pause"):
 		_toggle_pause()
 		return
 	if state != "playing":
+		if _touch != null:
+			_touch.clear_taps()
 		return
 
 	elapsed += delta
@@ -712,11 +760,18 @@ func _physics_process(delta: float) -> void:
 		_classic_process()
 		return
 
+	var taps: Array[String] = []
+	if _touch != null:
+		taps = _touch.take_taps()
+
 	if _clearing > 0.0:
+		# Taps during the line-clear flash are discarded with the old piece.
 		_clearing -= delta
 		if _clearing <= 0.0:
-			view.flash_rows = []
+			if view != null:
+				view.set_flash([])
 			_spawn_next()
+			_update_view()
 		_update_hud()
 		return
 
@@ -724,23 +779,49 @@ func _physics_process(delta: float) -> void:
 	if state != "playing":
 		return
 
+	# One-shot actions: keyboard/controller (just pressed) plus the ordered
+	# touch taps. A hold or hard drop replaces the piece, so any later action
+	# from the same batch is dropped rather than applied to the new piece.
+	var actions: Array[String] = []
 	if Input.is_action_just_pressed("rotate_cw"):
-		_try_rotate(1)
+		actions.append("rotate_cw")
 	if Input.is_action_just_pressed("rotate_ccw"):
-		_try_rotate(-1)
+		actions.append("rotate_ccw")
 	if Input.is_action_just_pressed("hold"):
-		_hold_piece()
+		actions.append("hold")
 	# Impossible mode has no gentle soft drop: pressing Down (or S) slams the
 	# piece straight to the floor, just like Space.
 	var drop_pressed := Input.is_action_just_pressed("hard_drop") \
 		or (_impossible() and Input.is_action_just_pressed("soft_drop"))
 	if drop_pressed:
-		_hard_drop()
-		if state != "playing":
-			return
+		actions.append("hard_drop")
+	actions.append_array(taps)
+
+	var replaced := false
+	for action in actions:
+		if state != "playing" or replaced:
+			break
+		match action:
+			"rotate_cw":
+				_try_rotate(1)
+			"rotate_ccw":
+				_try_rotate(-1)
+			"hold":
+				if not hold_used:
+					_hold_piece()
+					replaced = true
+			"hard_drop":
+				_hard_drop()
+				replaced = true
+	if state != "playing" or replaced or _clearing > 0.0:
+		# Locked/replaced (or the run ended): never run gravity or a move on the
+		# freshly spawned piece in the same tick.
+		_update_view()
+		_update_hud()
+		return
 
 	_handle_gravity(delta)
-	if state == "playing" and _impossible():
+	if state == "playing" and _impossible() and _clearing <= 0.0:
 		_tick_garbage(delta)
 	_update_view()
 	_update_hud()
@@ -777,6 +858,9 @@ func _classic_process() -> void:
 	# The NES keeps scrambling its LFSR once per frame, even on the title
 	# screen, between spawns and during the line-clear animation.
 	_nes_lfsr = _nes_lfsr_next(_nes_lfsr)
+	var taps: Array[String] = []
+	if _touch != null:
+		taps = _touch.take_taps()
 
 	# Line-clear animation: 5 passes, one pass every 4 frames (~0.33 s).
 	if _clear_pass >= 0:
@@ -799,13 +883,18 @@ func _classic_process() -> void:
 	# State $01 on the NES: shift, rotate, then drop every frame. Shifting and
 	# rotating remain possible during the opening entry delay.
 	_handle_nes_shift()
-	_handle_nes_rotate()
+	_handle_nes_rotate(taps)
 	_handle_nes_gravity()
 	_update_view()
 	_update_hud()
 
 
-func _handle_nes_rotate() -> void:
+func _handle_nes_rotate(taps: Array = []) -> void:
+	for action in taps:
+		if action == "rotate_cw":
+			_try_rotate(1)
+		elif action == "rotate_ccw":
+			_try_rotate(-1)
 	if Input.is_action_just_pressed("rotate_cw"):
 		_try_rotate(1)
 	if Input.is_action_just_pressed("rotate_ccw"):
@@ -1009,8 +1098,8 @@ func _lock_piece() -> void:
 
 	if n > 0:
 		board.clear_rows(rows)
-		if bool(SaveManager.setting("effects", true)):
-			view.flash_rows = rows
+		if bool(SaveManager.setting("effects", true)) and view != null:
+			view.set_flash(rows)
 		_clearing = CLEAR_TIME_CHAMPIONS
 
 		_combo += 1
@@ -1190,55 +1279,78 @@ func _update_view() -> void:
 		classic_view.level = level
 		classic_view.lines = lines
 		classic_view.score = score
-		classic_view.best_score = maxi(10000, int(SaveManager.personal_best(mode)["score"]))
+		classic_view.best_score = maxi(10000, _best_cache)
 		classic_view.stats = _piece_counts
 		classic_view.clearing_rows = _pending_clear_rows
 		classic_view.clear_pass = _clear_pass
 		classic_view.curtain_row = _curtain_row
 		classic_view.crash = _crash
 		classic_view.crash_frame = _crash_frame
-		classic_view.queue_redraw()
+		# ClassicView only repaints the layers whose state actually changed.
+		classic_view.sync()
 		return
 
 	if view == null:
 		return
 	var blocks := _blocks()
-	view.piece_type = piece_type
-	view.piece_blocks = blocks
+	var ghost: Array[Vector2i] = []
 	if _modern() and piece_type != "":
 		var distance := board.drop_distance(Tetromino.blocks(piece_type, piece_rot), piece_pos)
-		var ghost: Array[Vector2i] = []
 		for b in blocks:
 			ghost.append(Vector2i(b.x, b.y + distance))
-		view.ghost_blocks = ghost
-	elif _modern():
-		view.ghost_blocks = []
 	if _hold_view:
 		_hold_view.set_piece(hold_type, hold_used and hold_type != "")
 	for i in range(_next_views.size()):
 		var t: String = next_queue[i] if i < next_queue.size() else ""
 		_next_views[i].set_piece(t)
-	view.queue_redraw()
+	view.set_state(piece_type, blocks, ghost, _modern())
+	# The stack layer repaints only when the board grid actually changed.
+	view.refresh_stack()
 
 
 func _update_hud() -> void:
 	if mode == MODE_CLASSIC:
-		if classic_view:
-			classic_view.queue_redraw()
+		# ClassicView.sync() (called from _update_view) owns its HUD layer.
 		return
 	if _score_label == null:
 		return
-	_score_label.text = _num(score)
-	_level_label.text = str(level)
-	_lines_label.text = str(lines)
-	_time_label.text = _clock(elapsed)
-	_pieces_label.text = "%d pieces · %d four-line clears" % [pieces, tetrises]
-	if _best_label:
-		_best_label.text = _num(SaveManager.personal_best(mode)["score"])
-	if _goal_label:
-		_goal_label.text = "%d / %d" % [mini(lines, Branding.win_lines(mode)), Branding.win_lines(mode)]
-	if _play_holder != null and _play_row != null and not _touch_portrait():
-		# Growing score labels can widen the row; keep it centred on desktop.
+	var resized := false
+	if score != _hud_score:
+		_hud_score = score
+		_score_label.text = _num(score)
+		resized = true
+	if level != _hud_level:
+		_hud_level = level
+		_level_label.text = str(level)
+		resized = true
+	if lines != _hud_lines:
+		_hud_lines = lines
+		_lines_label.text = str(lines)
+		resized = true
+	var clock := _clock(elapsed)
+	if clock != _hud_time:
+		_hud_time = clock
+		_time_label.text = clock
+	if pieces != _hud_pieces or tetrises != _hud_tetrises:
+		_hud_pieces = pieces
+		_hud_tetrises = tetrises
+		_pieces_label.text = "%d pieces · %d four-line clears" % [pieces, tetrises]
+	if _best_label != null:
+		var best_text := _num(maxi(_best_cache, 0))
+		if best_text != _hud_best_text:
+			_hud_best_text = best_text
+			_best_label.text = best_text
+	if _goal_label != null:
+		var target := Branding.win_lines(mode)
+		var now := mini(lines, target)
+		if now != _hud_goal_now or target != _hud_goal_target:
+			_hud_goal_now = now
+			_hud_goal_target = target
+			_goal_label.text = "%d / %d" % [now, target]
+			resized = true
+	if resized and _play_holder != null and _play_row != null and not _touch_portrait():
+		# Only remeasure the row when a number actually grew or shrank, never
+		# on idle ticks. Growing score labels can widen the row; keep it centred.
 		var measured := _play_row.get_combined_minimum_size()
 		if measured != _play_holder.custom_minimum_size:
 			_play_holder.custom_minimum_size = measured
@@ -1279,9 +1391,12 @@ func _clock(seconds: float) -> String:
 func _toggle_pause() -> void:
 	if state == "playing":
 		state = "paused"
+		_release_touch()
 		_build_pause_overlay()
 	elif state == "paused":
 		state = "playing"
+		_move_dir = 0
+		_move_timer = 0.0
 		_clear_overlay()
 
 
@@ -1332,6 +1447,7 @@ func _game_over() -> void:
 	if state == "over":
 		return
 	state = "over"
+	_release_touch()
 	if not _crash:
 		Audio.play("gameover")
 	_check_milestones()
@@ -1370,7 +1486,7 @@ func _set_curtain(value: float) -> void:
 	_curtain_row = int(value)
 	if classic_view:
 		classic_view.curtain_row = _curtain_row
-		classic_view.queue_redraw()
+		classic_view.sync()
 
 
 ## Game-over summary. The run is stored once the player chooses which saved
@@ -1457,6 +1573,7 @@ func _win_game() -> void:
 	if state == "over" or state == "won":
 		return
 	state = "won"
+	_release_touch()
 	_won = true
 	_win_recorded = false
 	_win_sync_id = ""
@@ -1642,6 +1759,7 @@ func _record_finish(chosen: String) -> void:
 			_win_status.add_theme_color_override("font_color", Ui.BAD)
 		return
 	_win_recorded = true
+	_best_cache = int(SaveManager.personal_best(mode).get("score", 0))
 	var entry: Dictionary = report["entry"]
 	_win_sync_id = str(entry.get("sync_id", ""))
 	if _win_name_section != null:
@@ -1730,6 +1848,7 @@ func _show_ruleset() -> void:
 	if state == "over":
 		return
 	state = "paused"
+	_release_touch()
 	_clear_overlay()
 	_overlay.visible = true
 

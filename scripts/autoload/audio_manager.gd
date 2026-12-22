@@ -75,6 +75,15 @@ const TRACK_INFO := {
 ## How long a preview plays before the normal screen track comes back.
 const PREVIEW_SECONDS := 12.0
 
+## Bare-bones browser mode: one fixed, on-theme track per place (taken from the
+## four-track selection) instead of the full library and picker. Indexes match
+## MUSIC_FILES / TRACK_INFO:
+##   Home       -> Midnight Drive  (menu_theme_3.ogg)
+##   Champions  -> Turbo Stack     (champions_theme_2.ogg)
+##   Classic    -> Bit Runner      (classic_theme_3.ogg)
+##   Impossible -> Meltdown        (impossible_theme_2.ogg)
+const LITE_TRACKS := {"menu": 2, "champions": 1, "classic": 2, "impossible": 1}
+
 ## Name of the "follow Windows / system default" output device choice.
 const DEFAULT_OUTPUT_DEVICE := "Default"
 
@@ -83,16 +92,20 @@ signal preview_changed
 var music_player: AudioStreamPlayer
 var _sfx_players: Array[AudioStreamPlayer] = []
 var _sfx_index := 0
+var _sfx_db := 0.0
 var _streams: Dictionary = {}
 var _music_streams: Dictionary = {}
 var _context := "menu"
 var _preview_context := ""
 var _preview_index := -1
 var _preview_left := 0.0
+## True in the browser build (and while a test forces lite mode).
+var _lite := false
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_lite = OS.has_feature("web")
 	_build_streams()
 	_load_music()
 
@@ -110,6 +123,25 @@ func _ready() -> void:
 	apply_volumes()
 
 
+## True when the bare-bones browser music rules are active: no music picker,
+## no previews, one fixed track per place, and only those four streams loaded.
+func is_lite() -> bool:
+	return _lite
+
+
+## Switches between the full track library and the bare-bones browser rules.
+## The web build turns this on at startup; tests use it to cover both modes.
+func set_lite_mode(enabled: bool) -> void:
+	if _lite == enabled:
+		return
+	if _preview_context != "":
+		stop_preview()
+	_lite = enabled
+	_music_streams.clear()
+	_load_music()
+	_apply_track(true)
+
+
 func _process(delta: float) -> void:
 	if _preview_context == "":
 		return
@@ -121,7 +153,11 @@ func _process(delta: float) -> void:
 func _load_music() -> void:
 	for context in MUSIC_FILES.keys():
 		var loaded: Array = []
-		for path in MUSIC_FILES[context]:
+		var paths: Array = MUSIC_FILES[context]
+		if _lite:
+			# Browser build: load only the single fixed track for each place.
+			paths = [paths[int(LITE_TRACKS.get(context, 0))]]
+		for path in paths:
 			if not ResourceLoader.exists(path):
 				continue
 			var stream: AudioStream = load(path)
@@ -155,8 +191,11 @@ static func track_display(context: String, index: int) -> String:
 	return "%s — %s" % [info[index][0], info[index][1]]
 
 
-## The saved track index for one place, clamped to a valid option.
+## The saved track index for one place, clamped to a valid option. In browser
+## lite mode the saved choice is ignored in favour of the fixed track.
 func selected_index(context: String) -> int:
+	if _lite:
+		return clampi(int(LITE_TRACKS.get(context, 0)), 0, maxi(0, track_count(context) - 1))
 	var saved: Variant = SaveManager.setting("music_tracks", {})
 	var pick: Variant = 0
 	if typeof(saved) == TYPE_DICTIONARY:
@@ -169,6 +208,8 @@ func selected_index(context: String) -> int:
 
 ## All four choices as a fresh dictionary, safe to hand to SaveManager.
 func track_choices() -> Dictionary:
+	if _lite:
+		return LITE_TRACKS.duplicate()
 	var out := {}
 	for context in MUSIC_CONTEXTS:
 		out[context] = selected_index(context)
@@ -176,11 +217,15 @@ func track_choices() -> Dictionary:
 
 
 func _stream_for(context: String, index: int) -> AudioStream:
+	if _lite:
+		index = int(LITE_TRACKS.get(context, 0))
 	var list: Array = _music_streams.get(context, [])
 	if list.is_empty():
 		list = _music_streams.get("menu", [])
 	if list.is_empty():
 		return null
+	if _lite and list.size() == 1:
+		return list[0]
 	return list[clampi(index, 0, list.size() - 1)]
 
 
@@ -207,14 +252,17 @@ func current_track_index() -> int:
 
 ## Called by SaveManager when settings.music_tracks changes.
 func on_track_choice_changed() -> void:
+	if _lite:
+		return
 	if _preview_context == "":
 		_apply_track(false)
 
 
 ## Saves a track choice for one place and immediately previews it, so picking
-## an option lets the player hear exactly what they chose.
+## an option lets the player hear exactly what they chose. Browser lite mode
+## has no picker, so choices are ignored there.
 func select_track(context: String, index: int) -> void:
-	if not context in MUSIC_CONTEXTS:
+	if _lite or not context in MUSIC_CONTEXTS:
 		return
 	var choices := track_choices()
 	var clamped := clampi(index, 0, maxi(0, track_count(context) - 1))
@@ -226,7 +274,7 @@ func select_track(context: String, index: int) -> void:
 ## Plays a place's track for a few seconds. With no index it previews that
 ## place's saved choice. Calling it again restarts the preview from the top.
 func preview_track(context: String, index: int = -1) -> void:
-	if music_player == null or not context in MUSIC_CONTEXTS:
+	if _lite or music_player == null or not context in MUSIC_CONTEXTS:
 		return
 	if index < 0:
 		index = selected_index(context)
@@ -278,11 +326,12 @@ func _apply_track(restart: bool) -> void:
 func apply_volumes() -> void:
 	var music: float = float(SaveManager.setting("music", 0.55))
 	var sfx: float = float(SaveManager.setting("sfx", 0.8))
+	_sfx_db = _db(sfx)
 	if music_player:
 		music_player.volume_db = _db(music)
 		music_player.stream_paused = music <= 0.001
 	for p in _sfx_players:
-		p.volume_db = _db(sfx)
+		p.volume_db = _sfx_db
 
 
 func _db(linear: float) -> float:
@@ -297,7 +346,7 @@ func play(name: String) -> void:
 	var p := _sfx_players[_sfx_index]
 	_sfx_index = (_sfx_index + 1) % _sfx_players.size()
 	p.stream = _streams[name]
-	p.volume_db = _db(float(SaveManager.setting("sfx", 0.8)))
+	p.volume_db = _sfx_db
 	p.play()
 
 # ------------------------------------------------------------ generation

@@ -68,7 +68,11 @@ editor:
 
 It writes `build\web\` (`index.html`, `index.js`, `index.wasm`, `index.pck`,
 icons and `version.txt`). Because it is single-threaded it runs on static hosts
-without COOP/COEP headers. In the browser the save file lives in the browser's
+without COOP/COEP headers. The playfield, Classic screen and background draw
+cached layers and only repaint the layer that changed, which keeps the browser
+build at a steady 60 fps even with a tall stack; one-shot on-screen taps are
+queued for the next game tick instead of being replayed on a newly spawned
+piece. In the browser the save file lives in the browser's
 own storage (IndexedDB) for that site — it is not shared with the Windows or
 Android builds, and clearing the browser's site data clears it. Touch devices
 (phones, tablets, and touch-enabled laptops) get the on-screen controls
@@ -140,6 +144,12 @@ every supporting screen (settings, leaderboards, profile, …). Saves from
 earlier versions that used the single Auto/Calm/Intense style setting migrate
 to the default track for every place.
 
+**Browser version (bare-bones music):** the web build keeps one fixed track for
+each place and has no track picker or preview buttons — Home menu plays
+*Midnight Drive*, Champions plays *Turbo Stack*, Classic plays *Bit Runner* and
+Impossible plays *Meltdown*. Only those four tracks are packed into the web
+build, so it loads faster; Windows and Android keep the full picker above.
+
 If the game is silent, **Settings → Audio** has an **Output device** picker
 (*System default*, or a specific endpoint such as speakers or headphones) and a
 **TEST SOUND** button that plays a full-volume chime. Picking a device saves the
@@ -183,7 +193,7 @@ window title, credits and footers consistent. The current public name is
 **blockblockgo**, kept "for now" and easy to change again in one place (plus
 the window/export configuration in `project.godot` and `export_presets.cfg`).
 
-Versions use `MAJOR.MINOR.PATCH` (for example `1.2.5`). Small fixes, text edits
+Versions use `MAJOR.MINOR.PATCH` (for example `1.2.6`). Small fixes, text edits
 and visual tweaks bump the third digit (`1.2.0 → 1.2.1`); big updates and new
 features bump the second (`1.2.x → 1.3.0`). The full bump checklist lives in
 [docs/PUBLISHING.md](docs/PUBLISHING.md).

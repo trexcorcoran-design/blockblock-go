@@ -30,6 +30,12 @@ static func is_mobile() -> bool:
 	return OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("mobile")
 
 
+## Browser touch probe result cached after the first call: hardware does not
+## change mid-session, and the JavaScript round-trip is far too costly to run
+## from layout/HUD code every frame.
+static var _web_touch_cache := -1
+
+
 static func has_touchscreen() -> bool:
 	if DisplayServer.get_name() == "headless":
 		return false
@@ -41,14 +47,19 @@ static func has_touchscreen() -> bool:
 	# the browser whether the device has touch input (phones, tablets, touch
 	# laptops) or a coarse primary pointer. Desktops with a mouse answer false.
 	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		if _web_touch_cache >= 0:
+			return _web_touch_cache == 1
 		var bridge := Engine.get_singleton("JavaScriptBridge")
 		var answer: Variant = bridge.call("eval",
 			"(navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window || "
 			+ "(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)")
+		var found := false
 		if typeof(answer) == TYPE_BOOL:
-			return answer
-		if typeof(answer) == TYPE_INT or typeof(answer) == TYPE_FLOAT:
-			return float(answer) != 0.0
+			found = bool(answer)
+		elif typeof(answer) == TYPE_INT or typeof(answer) == TYPE_FLOAT:
+			found = float(answer) != 0.0
+		_web_touch_cache = 1 if found else 0
+		return found
 	return false
 
 

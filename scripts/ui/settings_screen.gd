@@ -137,12 +137,15 @@ func _build_audio(parent: Container) -> void:
 	_output_device_row(box)
 	_divider(box)
 
-	box.add_child(Ui.section("MUSIC — PICK A TRACK FOR EACH PLACE", 13))
-	for context in SaveManager.MUSIC_CONTEXTS:
-		_music_row(box, context)
-	Audio.preview_changed.connect(_refresh_music_buttons)
-	_refresh_music_buttons()
-	box.add_child(_hint("Every place has three on-theme tracks. Picking one saves it and plays it straight away; ▶ replays that place's choice for a few seconds."))
+	if Audio.is_lite():
+		_build_lite_music(box)
+	else:
+		box.add_child(Ui.section("MUSIC — PICK A TRACK FOR EACH PLACE", 13))
+		for context in SaveManager.MUSIC_CONTEXTS:
+			_music_row(box, context)
+		Audio.preview_changed.connect(_refresh_music_buttons)
+		_refresh_music_buttons()
+		box.add_child(_hint("Every place has three on-theme tracks. Picking one saves it and plays it straight away; ▶ replays that place's choice for a few seconds."))
 
 	_divider(box)
 	var test_sound := Ui.button("TEST SOUND", 14, false, 170)
@@ -151,6 +154,24 @@ func _build_audio(parent: Container) -> void:
 	test_sound.pressed.connect(func() -> void: Audio.test_sound())
 	box.add_child(test_sound)
 	box.add_child(_hint("Press TEST SOUND to confirm your audio output. If you hear nothing, try another output device above, check the game isn't muted in the Windows Volume Mixer, and check the system volume."))
+
+
+## Browser build: bare-bones music. Each place plays one fixed on-theme track
+## and the track picker / preview buttons are not built at all.
+func _build_lite_music(parent: Container) -> void:
+	parent.add_child(Ui.section("MUSIC — ONE TRACK FOR EACH PLACE", 13))
+	for context in SaveManager.MUSIC_CONTEXTS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		parent.add_child(row)
+		var place := Ui.label(Audio.context_label(context), 15, Ui.TEXT)
+		place.custom_minimum_size = Vector2(LABEL_WIDTH - 12, 0)
+		row.add_child(place)
+		var track := Ui.label(Audio.track_display(context, Audio.selected_index(context)), 13, Ui.MUTED)
+		track.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		track.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(track)
+	parent.add_child(_hint("The browser version keeps one fixed track for each place, so there is no track picker or preview here."))
 
 
 ## One row per place that plays music: a dropdown with that place's three

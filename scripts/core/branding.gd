@@ -15,8 +15,8 @@ const NAME := "blockblockgo"
 const SUBTITLE := "FALLING-BLOCK ARCADE"
 const FULL_NAME := "blockblockgo"
 const TAGLINE := "STACK · SURVIVE · GO"
-const VERSION := "1.2.5"
-const VERSION_TAG := "v1.2.5"
+const VERSION := "1.2.6"
+const VERSION_TAG := "v1.2.6"
 
 ## Update source: the public GitHub repository whose Releases page publishes
 ## blockblockgo updates. The update checker reads /releases/latest from here.

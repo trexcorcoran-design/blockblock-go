@@ -81,15 +81,27 @@ const KICKS_I := {
 }
 
 
+## Cached block offsets per piece and rotation. The arrays are shared and
+## read-only; callers that need offsets in board space build their own array.
+static var _blocks_cache: Dictionary = {}
+static var _nes_blocks_cache: Array = []
+
+
 ## Returns the four block offsets (in the piece's local grid) for a state.
 static func blocks(type: String, rot: int) -> Array[Vector2i]:
-	var rows: Array = SHAPES[type][posmod(rot, 4)]
+	var r := posmod(rot, 4)
+	var key := type + str(r)
+	var cached: Variant = _blocks_cache.get(key)
+	if cached != null:
+		return cached
+	var rows: Array = SHAPES[type][r]
 	var out: Array[Vector2i] = []
 	for y in range(rows.size()):
 		var row: String = rows[y]
 		for x in range(row.length()):
 			if row[x] == "#":
 				out.append(Vector2i(x, y))
+	_blocks_cache[key] = out
 	return out
 
 
@@ -178,9 +190,16 @@ const NES_BORDER_SLOT := {"T": 3, "J": 3, "Z": 2, "O": 3, "S": 3, "L": 2, "I": 3
 
 
 static func nes_blocks(orientation: int) -> Array[Vector2i]:
+	var o := posmod(orientation, NES_ORIENTATIONS.size())
+	if _nes_blocks_cache.is_empty():
+		_nes_blocks_cache.resize(NES_ORIENTATIONS.size())
+	var cached: Variant = _nes_blocks_cache[o]
+	if cached != null:
+		return cached
 	var out: Array[Vector2i] = []
-	for b in NES_ORIENTATIONS[posmod(orientation, NES_ORIENTATIONS.size())]:
+	for b in NES_ORIENTATIONS[o]:
 		out.append(b)
+	_nes_blocks_cache[o] = out
 	return out
 
 

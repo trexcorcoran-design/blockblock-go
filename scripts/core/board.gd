@@ -102,3 +102,14 @@ func stack_height() -> int:
 			if cells[y][x] != -1:
 				return height - y
 	return 0
+
+
+## Cheap fingerprint of the whole grid. Views compare it between ticks so a
+## static stack is only re-rasterised when a cell actually changed.
+func cell_signature() -> int:
+	var sig := 2166136261
+	for y in range(height):
+		var row: Array = cells[y]
+		for x in range(width):
+			sig = ((sig ^ (int(row[x]) + 2)) * 16777619) & 0x7FFFFFFF
+	return sig

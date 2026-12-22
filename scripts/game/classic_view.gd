@@ -132,16 +132,130 @@ var flash := false
 var crash := false
 var crash_frame := 0
 
+## Cached layers: the background never changes, the stack only changes on a
+## lock/clear, the HUD only on stats/score changes and the active piece only
+## when it moves. This keeps the browser canvas cheap on classic too.
+var _c: CanvasItem
+var _bg_layer: _Layer
+var _stack_layer: _Layer
+var _piece_layer: _Layer
+var _hud_layer: _Layer
+var _fx_layer: _Layer
+var _block_colors: Dictionary = {}
+var _first_sync := true
+var _sig_board := -1
+var _sig_clear_pass := -2
+var _sig_clearing: Array = []
+var _sig_piece_type := "\u0000"
+var _sig_piece_blocks: Array = []
+var _sig_next := "\u0000"
+var _sig_level := -1
+var _sig_lines := -1
+var _sig_score := -1
+var _sig_best := -1
+var _sig_stats: Dictionary = {}
+var _sig_flash := false
+var _sig_curtain := -2
+var _sig_crash := false
+var _sig_crash_frame := -1
+
+
+class _Layer extends Control:
+	var view
+	var kind := 0
+
+	func _draw() -> void:
+		if view != null:
+			view._paint(self, kind)
+
 
 func _ready() -> void:
 	custom_minimum_size = Vector2(W * SCALE, H * SCALE)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_c = self
+	for piece in PIECE_COLORS.keys():
+		var color: Color = PIECE_COLORS[piece]
+		_block_colors[piece] = [
+			color.darkened(0.5), color, color.lightened(0.45), color.darkened(0.28)
+		]
+	_bg_layer = _add_layer(0)
+	_stack_layer = _add_layer(1)
+	_piece_layer = _add_layer(2)
+	_hud_layer = _add_layer(3)
+	_fx_layer = _add_layer(4)
 
 
-func _draw() -> void:
-	_draw_background()
-	_draw_playfield()
-	_draw_hud()
+func _add_layer(kind: int) -> _Layer:
+	var layer := _Layer.new()
+	layer.view = self
+	layer.kind = kind
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.position = Vector2.ZERO
+	layer.size = Vector2(W * SCALE, H * SCALE)
+	add_child(layer)
+	return layer
+
+
+## Called after GameScreen has filled in the state fields. Each layer is only
+## queued for redraw when its own slice of state changed.
+func sync() -> void:
+	if _bg_layer == null:
+		return
+	var first := _first_sync
+	_first_sync = false
+	if first:
+		_bg_layer.queue_redraw()
+
+	var board_sig := board.cell_signature() if board != null else 0
+	if first or board_sig != _sig_board or clear_pass != _sig_clear_pass \
+			or clearing_rows != _sig_clearing:
+		_sig_board = board_sig
+		_sig_clear_pass = clear_pass
+		_sig_clearing = clearing_rows.duplicate()
+		_stack_layer.queue_redraw()
+
+	if first or piece_type != _sig_piece_type or piece_blocks != _sig_piece_blocks:
+		_sig_piece_type = piece_type
+		_sig_piece_blocks = piece_blocks.duplicate()
+		_piece_layer.queue_redraw()
+
+	var stats_changed: bool = first or stats != _sig_stats
+	if first or next_type != _sig_next or level != _sig_level or lines != _sig_lines \
+			or score != _sig_score or best_score != _sig_best or stats_changed:
+		_sig_next = next_type
+		_sig_level = level
+		_sig_lines = lines
+		_sig_score = score
+		_sig_best = best_score
+		if stats_changed:
+			_sig_stats = stats.duplicate()
+		_hud_layer.queue_redraw()
+
+	if first or flash != _sig_flash or curtain_row != _sig_curtain \
+			or crash != _sig_crash or crash_frame != _sig_crash_frame:
+		_sig_flash = flash
+		_sig_curtain = curtain_row
+		_sig_crash = crash
+		_sig_crash_frame = crash_frame
+		_fx_layer.queue_redraw()
+
+
+func _paint(layer: CanvasItem, kind: int) -> void:
+	_c = layer
+	match kind:
+		0:
+			_draw_background()
+		1:
+			_draw_stack()
+		2:
+			_draw_piece()
+		3:
+			_draw_hud()
+		_:
+			_draw_fx()
+
+
+func _draw_fx() -> void:
 	if flash:
 		_rect(0, 0, W, H, Color(1, 1, 1, 0.72))
 	if curtain_row > 0:
@@ -153,11 +267,11 @@ func _draw() -> void:
 # --------------------------------------------------------------- primitives
 
 func _rect(x: float, y: float, w: float, h: float, color: Color) -> void:
-	draw_rect(Rect2(x * SCALE, y * SCALE, w * SCALE, h * SCALE), color)
+	_c.draw_rect(Rect2(x * SCALE, y * SCALE, w * SCALE, h * SCALE), color)
 
 
 func _rect_color(rect: Rect2, color: Color) -> void:
-	draw_rect(Rect2(rect.position * SCALE, rect.size * SCALE), color)
+	_c.draw_rect(Rect2(rect.position * SCALE, rect.size * SCALE), color)
 
 
 # ------------------------------------------------------------------- text
@@ -216,15 +330,30 @@ func _text(x: float, y: float, text: String, color: Color, small := false, align
 
 ## Original beveled block: dark outline, body colour, light top-left edge and
 ## shaded bottom-right edge. Cells sit flush so stacks read as solid shapes.
+## Colours are precomputed once in _ready so drawing never calls lightened().
 func _draw_block(x: float, y: float, piece: String, pitch: float = CELL) -> void:
-	var c: Color = PIECE_COLORS.get(piece, Color("94a3b8"))
+	var shades: Array = _block_colors.get(piece, [])
+	var dark: Color
+	var c: Color
+	var light: Color
+	var shade: Color
+	if shades.is_empty():
+		c = Color("94a3b8")
+		dark = c.darkened(0.5)
+		light = c.lightened(0.45)
+		shade = c.darkened(0.28)
+	else:
+		dark = shades[0]
+		c = shades[1]
+		light = shades[2]
+		shade = shades[3]
 	var size := pitch
-	_rect(x, y, size, size, c.darkened(0.5))
+	_rect(x, y, size, size, dark)
 	_rect(x + 1, y + 1, size - 2, size - 2, c)
-	_rect(x + 1, y + 1, size - 2, 1, c.lightened(0.45))
-	_rect(x + 1, y + 1, 1, size - 2, c.lightened(0.45))
-	_rect(x + 1, y + size - 2, size - 2, 1, c.darkened(0.28))
-	_rect(x + size - 2, y + 1, 1, size - 2, c.darkened(0.28))
+	_rect(x + 1, y + 1, size - 2, 1, light)
+	_rect(x + 1, y + 1, 1, size - 2, light)
+	_rect(x + 1, y + size - 2, size - 2, 1, shade)
+	_rect(x + size - 2, y + 1, 1, size - 2, shade)
 
 
 func _draw_piece_icon(origin: Vector2, orientation: int, pitch: float, type_override := "") -> void:
@@ -272,7 +401,7 @@ func _draw_background() -> void:
 	_rect(PF_X - 10, PF_Y - 14, PF_W + 20, PF_H + 28, Color(0.22, 0.74, 0.97, 0.05))
 
 
-func _draw_playfield() -> void:
+func _draw_stack() -> void:
 	# Frame: 1px dark outline, 2px accent border, 1px dark inset.
 	_rect(PF_X - 4, PF_Y - 4, PF_W + 8, PF_H + 8, Color("050810"))
 	_rect(PF_X - 3, PF_Y - 3, PF_W + 6, PF_H + 6, ACCENT.darkened(0.35))
@@ -303,6 +432,10 @@ func _draw_playfield() -> void:
 			var pulse := 0.25 + 0.2 * float(clear_pass % 2)
 			_rect(PF_X, py, PF_W, CELL, Color(1, 1, 1, pulse))
 
+
+func _draw_piece() -> void:
+	if board == null or piece_type == "":
+		return
 	for b in piece_blocks:
 		if b.y >= 0 and b.y < board.height and b.x >= 0 and b.x < board.width:
 			_draw_block(PF_X + b.x * CELL, PF_Y + b.y * CELL, piece_type)

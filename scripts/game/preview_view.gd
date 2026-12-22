@@ -23,7 +23,13 @@ func _init(box: Vector2 = Vector2(118, 88), cell_size: int = 18) -> void:
 	cell = cell_size
 
 
+const BG := Color("0a1020")
+const FRAME := Color(1, 1, 1, 0.08)
+
+
 func set_piece(type: String, is_dim := false) -> void:
+	if type == piece_type and is_dim == dim:
+		return
 	piece_type = type
 	dim = is_dim
 	queue_redraw()
@@ -31,8 +37,8 @@ func set_piece(type: String, is_dim := false) -> void:
 
 func _draw() -> void:
 	var rect := Rect2(Vector2.ZERO, size)
-	draw_rect(rect, Color("0a1020"))
-	draw_rect(rect, Color(1, 1, 1, 0.08), false, 1.5)
+	draw_rect(rect, BG)
+	draw_rect(rect, FRAME, false, 1.5)
 	if piece_type == "":
 		return
 
@@ -53,8 +59,10 @@ func _draw() -> void:
 	var base: Color = COLORS[Tetromino.color_index(piece_type)]
 	if dim:
 		base = base.darkened(0.45)
+	var top: Color = base.lightened(0.35)
+	var bottom: Color = base.darkened(0.35)
 	for b in blocks:
 		var pos := origin + Vector2((b.x - min_x) * cell, (b.y - min_y) * cell)
 		draw_rect(Rect2(pos, Vector2(cell - 1, cell - 1)), base)
-		draw_rect(Rect2(pos, Vector2(cell - 1, 3)), base.lightened(0.35))
-		draw_rect(Rect2(pos + Vector2(0, cell - 4), Vector2(cell - 1, 3)), base.darkened(0.35))
+		draw_rect(Rect2(pos, Vector2(cell - 1, 3)), top)
+		draw_rect(Rect2(pos + Vector2(0, cell - 4), Vector2(cell - 1, 3)), bottom)

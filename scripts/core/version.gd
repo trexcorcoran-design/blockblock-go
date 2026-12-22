@@ -7,7 +7,7 @@ extends RefCounted
 ## logic tests.
 
 
-## Parses "v1.2.3", "1.2.3-beta.1" and "1.2" into numeric components.
+## Parses "v1.2.5", "1.2.5-beta.1" and "1.2" into numeric components.
 ## Anything after "-" or "+" (pre-release/build metadata) is ignored: release
 ## channels are decided by the GitHub release's prerelease flag, not by string
 ## ordering.

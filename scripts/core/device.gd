@@ -35,7 +35,21 @@ static func has_touchscreen() -> bool:
 		return false
 	if DisplayServer.is_touchscreen_available():
 		return true
-	return is_mobile()
+	if is_mobile():
+		return true
+	# In a browser the engine does not report a phone/tablet as "mobile", so ask
+	# the browser whether the device has touch input (phones, tablets, touch
+	# laptops) or a coarse primary pointer. Desktops with a mouse answer false.
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var bridge := Engine.get_singleton("JavaScriptBridge")
+		var answer: Variant = bridge.call("eval",
+			"(navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window || "
+			+ "(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)")
+		if typeof(answer) == TYPE_BOOL:
+			return answer
+		if typeof(answer) == TYPE_INT or typeof(answer) == TYPE_FLOAT:
+			return float(answer) != 0.0
+	return false
 
 
 ## True when the on-screen control layer should be shown.

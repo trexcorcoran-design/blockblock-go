@@ -24,7 +24,7 @@ only one exposed. The legacy client remains dormant.
 
 ### Versioning rule
 
-blockblockgo uses `MAJOR.MINOR.PATCH` versions (for example `1.2.4`):
+blockblockgo uses `MAJOR.MINOR.PATCH` versions (for example `1.2.5`):
 
 - **Patch — third digit** (`1.2.0 → 1.2.1`): small fixes, text edits, visual
   tweaks and other minor polish. This is the default for everyday updates.
@@ -118,8 +118,8 @@ The script builds release exports, produces these assets with the exact names
 the in-game updater expects, and writes `SHA256SUMS.txt`:
 
 ```text
-blockblockgo-1.2.4-windows.zip
-blockblockgo-1.2.4-android.apk
+blockblockgo-1.2.5-windows.zip
+blockblockgo-1.2.5-android.apk
 SHA256SUMS.txt
 ```
 
@@ -128,6 +128,10 @@ the SHA-256 digest that GitHub attaches to the uploaded asset. If GitHub has no
 digest, the package is discarded and never installed; the dialog says so and
 points at the release page. Wait for GitHub to finish showing the digest on the
 uploaded assets before publishing the release as latest.
+
+The web build is **not** attached to the release as a `.zip` (the Windows
+updater picks the release's `.zip` asset, so a web zip there would be the wrong
+package). It is published to GitHub Pages separately — see section 5.
 
 ## 4. Publish on GitHub
 
@@ -138,21 +142,21 @@ With GitHub CLI signed in (`gh auth login`):
 
 ```powershell
 git push -u origin main
-git push origin v1.2.4
-gh release create v1.2.4 build\release\* --title "blockblockgo v1.2.4" --notes-file RELEASE_NOTES.md
+git push origin v1.2.5
+gh release create v1.2.5 build\release\* --title "blockblockgo v1.2.5" --notes-file RELEASE_NOTES.md
 ```
 
 Without GitHub CLI, push from a terminal or GitHub Desktop, then use the
 website:
 
-1. Push the `main` branch and the `v1.2.4` tag.
+1. Push the `main` branch and the `v1.2.5` tag.
 2. Open <https://github.com/trexcorcoran-design/blockblock-go/releases/new>.
-3. Pick the existing `v1.2.4` tag, set the title to `blockblockgo v1.2.4` and
+3. Pick the existing `v1.2.5` tag, set the title to `blockblockgo v1.2.5` and
    paste `RELEASE_NOTES.md` into the description.
-4. Attach `blockblockgo-1.2.4-windows.zip`, `blockblockgo-1.2.4-android.apk` and
+4. Attach `blockblockgo-1.2.5-windows.zip`, `blockblockgo-1.2.5-android.apk` and
    `SHA256SUMS.txt` from `build\release\`, then click **Publish release**.
 
-- Use a plain semantic version tag (`v1.2.4`), following the versioning rule
+- Use a plain semantic version tag (`v1.2.5`), following the versioning rule
   above.
 - Do not mark the release as a pre-release if it should be offered as an
   update; the checker reads `/releases/latest`.
@@ -161,10 +165,87 @@ website:
 - The Windows and Android assets must come from the same commit, so the only
   difference players see is the control layer and layout.
 
-The same release page is the public download page. GitHub Pages is optional and
-not required for updates to work.
+The same release page is the public download page. GitHub Pages hosts the
+browser version (section 5) but is not required for Windows/Android updates to
+work.
 
-## 5. What the updater does and does not do
+## 5. Web version on GitHub Pages
+
+The play-in-the-browser build lives at
+<https://trexcorcoran-design.github.io/blockblock-go/>, served by GitHub Pages
+from the `gh-pages` branch of the repository (not from `main`, so the generated
+engine binaries are never committed to the source branch).
+
+### Building the web export
+
+Godot's .NET/Mono editor **cannot export to Web** (it refuses even for a pure
+GDScript project). Use the standard, non-.NET Godot 4.7.2 editor/console
+executable with the standard export templates (`4.7.2.stable` templates folder
+containing `web_nothreads_release.zip`), and pass it to `tools\build_web.ps1`:
+
+```powershell
+.\tools\build_web.ps1 -Godot "C:\path\to\Godot_v4.7.2-stable_win64_console.exe"
+```
+
+The script checks the version against `branding.gd`/`project.godot`, exports the
+`Web` preset into `build\web\` and writes a `version.txt` beside the game files.
+The preset is single-threaded (`variant/thread_support=false`), so no
+`SharedArrayBuffer`, COOP/COEP headers or service worker are needed on GitHub
+Pages. Output files:
+
+```text
+index.html  index.js  index.wasm  index.pck  index.icon.png
+index.apple-touch-icon.png  index.png  index.audio.worklet.js
+index.audio.position.worklet.js  version.txt
+```
+
+### Publishing to Pages
+
+Publish the contents of `build\web\` as the root of an orphan `gh-pages` branch.
+Using a temporary worktree keeps `main` untouched:
+
+```powershell
+$pages = "..\blockblock-go-pages"
+git worktree add --detach $pages
+Push-Location $pages
+git checkout --orphan gh-pages
+git rm -rf .
+Copy-Item ..\tetris--champions-edition\build\web\* . -Recurse -Force
+git add -A
+git commit -m "blockblockgo web v1.2.5"
+git push origin gh-pages
+Pop-Location
+git worktree remove $pages --force
+```
+
+The first time, enable Pages once (website **Settings → Pages → Build and
+deployment → Deploy from a branch → `gh-pages` / `/ (root)`**, or the REST API
+`POST /repos/trexcorcoran-design/blockblock-go/pages` with
+`{"source":{"branch":"gh-pages","path":"/"}}`). Later pushes to `gh-pages`
+redeploy automatically. Verify the live version with
+`https://trexcorcoran-design.github.io/blockblock-go/version.txt`.
+
+### How the web build behaves
+
+- **Saves** live in the browser's IndexedDB for the site (Godot's `user://`),
+  per browser and per device. They are not shared with the Windows/Android
+  builds, and clearing the site data clears them. The legacy desktop save-folder
+  scan is skipped on web, and browser tabs never resize the window.
+- **Controls**: Auto-detect asks the browser (`navigator.maxTouchPoints`,
+  `ontouchstart`, coarse pointer) whether the device has a touchscreen, so
+  phones/tablets get the on-screen layer and mouse/keyboard desktops do not.
+- **Updates**: the updater still reads GitHub's `/releases/latest`, but the web
+  build does not download an asset. When a newer release exists, the dialog
+  offers **RELOAD TO UPDATE**, which reloads the page with a fresh query value
+  so the browser fetches the hosted build again. GitHub Pages caches files for
+  about ten minutes; if the old version briefly remains, reload again after
+  the cache expires. `version.txt` shows which build the site is serving.
+- **Testing locally**: serve `build\web\` over HTTP (for example
+  `python -m http.server 8000 --directory build\web`) and open
+  <http://127.0.0.1:8000/>. Opening `index.html` directly via `file://` does not
+  work in most browsers.
+
+## 6. What the updater does and does not do
 
 The updater is one-press: the player presses **UPDATE NOW** once and the game
 installs the new version and reopens by itself.
@@ -217,18 +298,18 @@ The packaged exe accepts two local test arguments after `--`:
 
 ```powershell
 # Offer a local zip as the "available update" (the dialog still waits for UPDATE NOW)
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.4-windows.zip
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.5-windows.zip
 
 # Also press UPDATE NOW automatically, then watch the game close, replace
 # itself with the zip's exe and reopen.
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.4-windows.zip --update-test-auto
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.5-windows.zip --update-test-auto
 ```
 
 Use a copy of the exe in a scratch folder for this, never the copy you care
 about. Normal play never passes these arguments; the checksum is still taken
 from the local zip, so the hook cannot install remote content by itself.
 
-## 6. Security notes
+## 7. Security notes
 
 - Do not put signing keys, keystore passwords, Game Jolt tokens or GitHub
   tokens in the repository.

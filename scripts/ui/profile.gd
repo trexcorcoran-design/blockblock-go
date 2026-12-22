@@ -3,10 +3,12 @@ extends Screen
 ## Player profile: who you are, what you have recorded, and what is (and is
 ## not) stored for you.
 ##
-## The internal player id is generated once and never derived from the display
-## name, so changing the name cannot orphan local records. Everything in this
-## build is local to this device. Tournament automation and trophies are
-## deliberately absent: showing a count that nothing can produce would be a lie.
+## The internal player id is generated once and never derived from any
+## leaderboard name, so renaming a run cannot orphan local records. There is no
+## single display name to set: each finished run picks the name it goes on the
+## board under. Everything in this build is local to this device. Tournament
+## automation and trophies are deliberately absent: showing a count that
+## nothing can produce would be a lie.
 
 func _build_content() -> void:
 	var scroll := ScrollContainer.new()
@@ -97,9 +99,11 @@ func _build_identity(parent: Container) -> void:
 	var box := Ui.vbox(6)
 	panel.add_child(box)
 	box.add_child(Ui.section("IDENTITY", 14))
-
-	box.add_child(Ui.label(SaveManager.player_name(), 30, Ui.TEXT))
-	box.add_child(Ui.label("Display name — used on local leaderboards", 14, Ui.MUTED))
+	box.add_child(Ui.label("Local player", 22, Ui.TEXT))
+	box.add_child(Ui.wrapped(
+		"Scores, records and milestones are stored on this device under one permanent player id. "
+		+ "Names on the leaderboards are chosen on the finish screen after each run.",
+		13, Ui.MUTED))
 
 	box.add_child(Ui.spacer(6))
 	box.add_child(Ui.section("PERMANENT PLAYER ID", 11))
@@ -117,8 +121,8 @@ func _build_identity(parent: Container) -> void:
 		copy.text = "COPIED")
 	id_row.add_child(copy)
 	box.add_child(Ui.wrapped(
-		"This id is separate from the display name and never changes. Scores and milestones "
-		+ "are attached to it, so renaming yourself cannot lose progress.",
+		"This id is generated once and never changes. Scores and milestones are attached to it, "
+		+ "independent of any name chosen after a run, so renaming a run cannot lose progress.",
 		12, Ui.MUTED))
 
 	box.add_child(Ui.spacer(4))
@@ -127,7 +131,7 @@ func _build_identity(parent: Container) -> void:
 
 func _build_names(box: VBoxContainer) -> void:
 	var names := SaveManager.known_names()
-	box.add_child(Ui.section("LEADERBOARD NAMES (%d / %d)" % [names.size(), SaveManager.MAX_NAMES], 11))
+	box.add_child(Ui.section("SAVED NAMES (%d / %d)" % [names.size(), SaveManager.MAX_NAMES], 11))
 	if names.is_empty():
 		box.add_child(Ui.label("No names yet — finish a run and choose one.", 13, Ui.MUTED))
 		return
@@ -135,7 +139,7 @@ func _build_names(box: VBoxContainer) -> void:
 	flow.add_theme_constant_override("h_separation", 6)
 	flow.add_theme_constant_override("v_separation", 6)
 	for n in names:
-		var chip := Ui.label(n, 13, Ui.ACCENT if n == SaveManager.player_name() else Ui.TEXT)
+		var chip := Ui.label(n, 13, Ui.TEXT)
 		chip.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.14), 1, 8))
 		flow.add_child(chip)
 	box.add_child(flow)

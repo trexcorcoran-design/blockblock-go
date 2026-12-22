@@ -17,6 +17,7 @@ const CREDITS := [
 	["ART", "Procedural — every block and icon is drawn in code"],
 	["UI FONT", "Godot's built-in UI font (Open Sans) — SIL Open Font License 1.1"],
 	["ENGINE", "Godot Engine 4 (GDScript)"],
+	["WEB VERSION", Branding.WEB_URL],
 ]
 
 

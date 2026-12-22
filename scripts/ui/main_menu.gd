@@ -240,7 +240,10 @@ func _refresh_update() -> void:
 		Updater.State.NOT_CONFIGURED:
 			_update_status.text = "Publishing identifiers have not been filled in yet. This build makes no update requests."
 		Updater.State.UP_TO_DATE:
-			_update_status.text = "You're already running the newest version."
+			if OS.has_feature("web"):
+				_update_status.text = "You're already running the newest version. Reload the page whenever you want to check for a newer hosted build."
+			else:
+				_update_status.text = "You're already running the newest version."
 		_:
 			_update_status.text = ""
 
@@ -253,9 +256,15 @@ func _refresh_update() -> void:
 	_update_primary.disabled = busy
 	match Updater.state:
 		Updater.State.AVAILABLE:
-			var has_asset := not Updater.asset_url.is_empty()
-			_update_primary.text = ("UPDATE NOW (%s)" % _size_text(Updater.asset_size)) if has_asset else "NO PACKAGE FOR THIS PLATFORM"
-			_update_primary.disabled = not has_asset
+			if OS.has_feature("web"):
+				# The hosted browser build has nothing to download: reloading
+				# the page loads the newest files from the site.
+				_update_primary.text = "RELOAD TO UPDATE"
+				_update_primary.disabled = false
+			else:
+				var has_asset := not Updater.asset_url.is_empty()
+				_update_primary.text = ("UPDATE NOW (%s)" % _size_text(Updater.asset_size)) if has_asset else "NO PACKAGE FOR THIS PLATFORM"
+				_update_primary.disabled = not has_asset
 		Updater.State.DOWNLOADING:
 			_update_primary.text = "UPDATING… %d%%" % int(round(Updater.progress * 100.0))
 		Updater.State.INSTALLING:

@@ -73,6 +73,10 @@ func _ready() -> void:
 ## the previous "STRATAFALL: Champions Edition" or "TETRIS: Champions Edition"
 ## data folder). Existing saves in the current folder are never touched.
 func _migrate_legacy_user_save() -> void:
+	if OS.has_feature("web"):
+		# Browser saves live in IndexedDB under one origin; there are no sibling
+		# desktop title folders to scan.
+		return
 	if FileAccess.file_exists(SAVE_PATH):
 		return
 	var current_dir := OS.get_user_data_dir()
@@ -406,6 +410,9 @@ func apply_display() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	else:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		# A browser tab decides its own size; resizing the window is desktop-only.
+		if OS.has_feature("web"):
+			return
 		var res: Array = setting("resolution", [1280, 720])
 		if res is Array and res.size() == 2:
 			DisplayServer.window_set_size(Vector2i(int(res[0]), int(res[1])))

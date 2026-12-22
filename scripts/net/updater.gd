@@ -12,6 +12,9 @@ extends Node
 ##             place and starts the new version again.
 ##   Android — hands the downloaded APK to the system installer; the player
 ##             confirms once and the app reopens as the new version.
+##   Web     — the browser build is always served by GitHub Pages, so nothing
+##             is downloaded or installed: when a newer release exists the
+##             player just reloads the page to pick up the hosted update.
 ##
 ## The repository is configured in scripts/core/branding.gd. While those values
 ## are empty the checker reports "not configured" and makes no network request.
@@ -92,7 +95,10 @@ func _ready() -> void:
 		_setup_test_update(test_zip_arg, test_auto)
 		return
 	# Leftovers from an earlier update are only useful until the next launch.
-	_clean_update_dir()
+	# The browser build never stages downloads; its saves share user:// with
+	# browser storage, so leave that folder alone.
+	if not OS.has_feature("web"):
+		_clean_update_dir()
 	# A startup check is silent: an offline player must not be interrupted.
 	if Branding.update_check_configured():
 		check.call_deferred(false)
@@ -168,12 +174,19 @@ func check(manual := false) -> void:
 	if release_url.is_empty():
 		release_url = Branding.releases_url()
 
-	var picked := VersionUtil.pick_asset(
-		parsed.get("assets", []) as Array, OS.has_feature("android"))
-	asset_name = str(picked.get("name", ""))
-	asset_url = str(picked.get("browser_download_url", ""))
-	asset_size = int(picked.get("size", 0))
-	asset_digest = str(picked.get("digest", ""))
+	if OS.has_feature("web"):
+		# The web build is hosted, not installed: there is no asset to fetch.
+		asset_name = ""
+		asset_url = ""
+		asset_size = 0
+		asset_digest = ""
+	else:
+		var picked := VersionUtil.pick_asset(
+			parsed.get("assets", []) as Array, OS.has_feature("android"))
+		asset_name = str(picked.get("name", ""))
+		asset_url = str(picked.get("browser_download_url", ""))
+		asset_size = int(picked.get("size", 0))
+		asset_digest = str(picked.get("digest", ""))
 	download_path = ""
 	checksum_verified = false
 	progress = 0.0
@@ -190,6 +203,12 @@ func check(manual := false) -> void:
 ## Windows swaps the executable and restarts, Android opens the installer.
 ## The player only had to press UPDATE NOW once.
 func download() -> void:
+	if OS.has_feature("web"):
+		# A hosted browser build updates by loading the newest files from the
+		# site again. The query value also sidesteps a stale cached page.
+		if state == State.AVAILABLE:
+			reload_web_page()
+		return
 	if state != State.AVAILABLE or asset_url.is_empty():
 		return
 	var dir := ProjectSettings.globalize_path(UPDATE_DIR)
@@ -290,6 +309,9 @@ func _saved_note() -> String:
 ## moment later, the helper swaps the executable and starts the new version.
 func install() -> String:
 	if state == State.INSTALLING:
+		return install_note
+	if OS.has_feature("web"):
+		reload_web_page()
 		return install_note
 	if download_path.is_empty() or not FileAccess.file_exists(download_path):
 		install_note = "No downloaded update to install. Check for updates again."
@@ -508,6 +530,20 @@ static func _remove_children(dir_abs: String) -> void:
 	dir.list_dir_end()
 
 
+## Web: reloads the page so the browser fetches the hosted build again. A
+## unique query value is added so the page itself is not served from cache;
+## if the browser still shows the old version its cache expires within a few
+## minutes and the next reload picks up the new files.
+func reload_web_page() -> void:
+	if not OS.has_feature("web") or not Engine.has_singleton("JavaScriptBridge"):
+		return
+	var bridge := Engine.get_singleton("JavaScriptBridge")
+	bridge.call("eval",
+		"(function(){try{var u=new URL(window.location.href);"
+		+ "u.searchParams.set('v',Date.now().toString());"
+		+ "window.location.replace(u.toString());}catch(e){window.location.reload();}})()")
+
+
 func open_release_page() -> void:
 	var url := release_url if not release_url.is_empty() else Branding.releases_url()
 	if url.is_empty():
@@ -525,6 +561,8 @@ func status_line() -> String:
 		State.UP_TO_DATE:
 			return "You have the latest version (%s)." % Branding.VERSION_TAG
 		State.AVAILABLE:
+			if OS.has_feature("web"):
+				return "Update %s is available — reload the page to play it." % ("v" + latest_version)
 			return "Update %s is available." % ("v" + latest_version)
 		State.DOWNLOADING:
 			return "Downloading update… %d%%" % int(round(progress * 100.0))

@@ -23,6 +23,7 @@ func _ready() -> void:
 	await _test_impossible_game()
 	await _test_soft_drop_and_lock()
 	await _test_win_leaderboard()
+	await _test_leaderboards_no_name_setter()
 	await _test_audio_style()
 	await _test_touch_controls()
 	await _test_settings_and_clear_leaderboard()
@@ -716,6 +717,76 @@ func _test_win_leaderboard() -> void:
 	_check(game3._win_status != null and game3._win_status.text.contains(oldest),
 		"status line explains which name was replaced")
 	game3.queue_free()
+	await _frames(2)
+
+
+# ------------------------------------------- leaderboards: no name setter
+
+func _test_leaderboards_no_name_setter() -> void:
+	print("\n[leaderboards: no name setter]")
+	SaveManager.remember_name("Board Ace")
+	var before_name := SaveManager.player_name()
+	var before_names := SaveManager.known_names().duplicate()
+	var screen = load("res://scenes/leaderboards.tscn").instantiate()
+	add_child(screen)
+	await _frames(3)
+
+	# The old single-name box and its SAVE button are gone for good.
+	var visible_edits := 0
+	for field in screen.find_children("*", "LineEdit", true, false):
+		if field is LineEdit and (field as LineEdit).is_visible_in_tree():
+			visible_edits += 1
+	_check(visible_edits == 0, "leaderboards has no visible text field")
+	var has_player_name_label := false
+	var save_buttons := 0
+	for label in _all_labels(screen):
+		if label.text.to_upper().begins_with("PLAYER NAME"):
+			has_player_name_label = true
+	for b in screen.find_children("*", "Button", true, false):
+		if b is Button and str(b.text).to_upper() == "SAVE":
+			save_buttons += 1
+	_check(not has_player_name_label, "leaderboards shows no PLAYER NAME label")
+	_check(save_buttons == 0, "leaderboards has no SAVE name button")
+
+	# Saved names are shown read-only: labels in the side panel, never buttons
+	# that set the current name.
+	var side_box = screen.get("_side_box")
+	var saved_names_as_labels := false
+	for label in _all_labels(side_box):
+		if label.text == "Board Ace":
+			saved_names_as_labels = true
+	_check(saved_names_as_labels, "leaderboards lists saved names read-only")
+	var clickable_name_buttons := 0
+	var side_buttons := 0
+	for b in side_box.find_children("*", "Button", true, false):
+		if b is Button:
+			side_buttons += 1
+			if before_names.has(str(b.text)):
+				clickable_name_buttons += 1
+	_check(side_buttons == 1 and clickable_name_buttons == 0,
+		"saved names on leaderboards are not clickable buttons (only MILESTONES remains)")
+	_check(SaveManager.player_name() == before_name
+		and SaveManager.known_names() == before_names,
+		"opening leaderboards does not change the current or saved names")
+
+	# The profile screen no longer presents a single editable display name
+	# either; it shows the permanent id and the saved names read-only.
+	screen.queue_free()
+	await _frames(2)
+	var profile = load("res://scenes/profile.tscn").instantiate()
+	add_child(profile)
+	await _frames(3)
+	var profile_edits := 0
+	for field in profile.find_children("*", "LineEdit", true, false):
+		if field is LineEdit and (field as LineEdit).is_visible_in_tree():
+			profile_edits += 1
+	var profile_has_display_name := false
+	for label in _all_labels(profile):
+		if label.text.to_lower().begins_with("display name"):
+			profile_has_display_name = true
+	_check(profile_edits == 0 and not profile_has_display_name,
+		"profile has no editable single display name")
+	profile.queue_free()
 	await _frames(2)
 
 

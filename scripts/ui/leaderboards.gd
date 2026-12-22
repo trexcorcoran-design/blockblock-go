@@ -5,14 +5,14 @@ extends Screen
 ##
 ## Everything here is local. There is no online submission from this screen and
 ## nothing is uploaded; each mode has its own tab (Champions, Classic and
-## Impossible); each finished run lands on its tab once its name is chosen.
+## Impossible); each finished run lands on its tab once its name is chosen on
+## the finish screen. There is no name setter on this screen.
 
 var _tab := "champions"
 
 var _list_box: VBoxContainer
 var _tab_bar: HBoxContainer
 var _side_box: VBoxContainer
-var _name_field: LineEdit
 
 
 func _build_content() -> void:
@@ -22,32 +22,11 @@ func _build_content() -> void:
 
 	var status := Ui.wrapped(
 		"Local leaderboards — every score below is stored on this device only. "
-		+ "Finish a run and choose the name it goes on the board under: pick a saved name "
-		+ "(up to %d are kept) or type a new one. Reach a mode's line goal to win a run." % SaveManager.MAX_NAMES,
-		14, Ui.MUTED)
+		+ "Finish a run and choose the name it goes on the board under on the finish screen: "
+		+ "pick a saved name (up to %d are kept) or type a new one. Reach a mode's line goal to win a run."
+		% SaveManager.MAX_NAMES, 14, Ui.MUTED)
 	status.custom_minimum_size = Vector2(900, 0)
 	content.add_child(status)
-
-	# Player name.
-	var name_row := HBoxContainer.new()
-	name_row.add_theme_constant_override("separation", 10)
-	content.add_child(name_row)
-	name_row.add_child(Ui.label("PLAYER NAME", 15, Ui.SECTION))
-	_name_field = LineEdit.new()
-	_name_field.text = SaveManager.player_name()
-	_name_field.max_length = SaveManager.MAX_NAME_LENGTH
-	_name_field.custom_minimum_size = Vector2(240, 40)
-	_name_field.add_theme_font_size_override("font_size", 16)
-	_name_field.add_theme_color_override("font_color", Ui.TEXT)
-	_name_field.add_theme_stylebox_override("normal", Ui.field_style(false))
-	_name_field.add_theme_stylebox_override("focus", Ui.field_style(true))
-	name_row.add_child(_name_field)
-	var save_name := Ui.button("SAVE", 15, false, 100)
-	save_name.custom_minimum_size = Vector2(100, 40)
-	save_name.pressed.connect(_save_name)
-	_name_field.focus_exited.connect(_save_name)
-	_name_field.text_submitted.connect(func(_t: String) -> void: _save_name())
-	name_row.add_child(save_name)
 
 	# Tabs — one per playable mode.
 	_tab_bar = Ui.hbox(8)
@@ -105,14 +84,6 @@ func _clear(container: Container) -> void:
 		child.queue_free()
 
 
-func _save_name() -> void:
-	if _name_field == null:
-		return
-	SaveManager.set_player_name(_name_field.text)
-	_name_field.text = SaveManager.player_name()
-	_refresh()
-
-
 # ---------------------------------------------------------------- refresh
 
 func _refresh() -> void:
@@ -130,9 +101,8 @@ func _refresh() -> void:
 	else:
 		_list_box.add_child(_make_header())
 		var rank := 1
-		var player := SaveManager.player_name()
 		for entry in entries:
-			_list_box.add_child(_entry_row(rank, entry, player))
+			_list_box.add_child(_entry_row(rank, entry))
 			rank += 1
 
 	# Personal best panel.
@@ -173,29 +143,29 @@ func _refresh() -> void:
 	Ui.stat_row(all_time_box, "Total games", str(int(s.get("games", 0))))
 	Ui.stat_row(all_time_box, "Total time", Ui.clock(float(s.get("time", 0.0))))
 
-	# Names quick-pick panel: reuse a name on the next finish or just inspect.
+	# Saved names: a read-only reminder of the names offered on the finish
+	# screen. Names are only chosen there, never set from this screen.
 	var names_panel := Ui.panel()
 	_side_box.add_child(names_panel)
 	var names_box := Ui.vbox(6)
 	names_panel.add_child(names_box)
 	var known := SaveManager.known_names()
-	names_box.add_child(Ui.section("LEADERBOARD NAMES (%d / %d)" % [known.size(), SaveManager.MAX_NAMES], 14))
-	var flow := HFlowContainer.new()
-	flow.add_theme_constant_override("h_separation", 6)
-	flow.add_theme_constant_override("v_separation", 6)
-	for n in known:
-		var chip := Ui.button(n, 13, false, 90)
-		chip.custom_minimum_size = Vector2(90, 32)
-		chip.pressed.connect(func() -> void:
-			if _name_field != null:
-				_name_field.text = n
-				_save_name())
-		flow.add_child(chip)
-	names_box.add_child(flow)
+	names_box.add_child(Ui.section("SAVED NAMES (%d / %d)" % [known.size(), SaveManager.MAX_NAMES], 14))
+	if known.is_empty():
+		names_box.add_child(Ui.label("No names yet — choose one when a run finishes.", 13, Ui.MUTED))
+	else:
+		var flow := HFlowContainer.new()
+		flow.add_theme_constant_override("h_separation", 6)
+		flow.add_theme_constant_override("v_separation", 6)
+		for n in known:
+			var chip := Ui.label(n, 13, Ui.TEXT)
+			chip.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_LIGHT, 8, Color(1, 1, 1, 0.14), 1, 8))
+			flow.add_child(chip)
+		names_box.add_child(flow)
 	var names_note := Ui.wrapped(
-		"Up to %d names are kept. Every finished run lets you pick one of these or type a new one; "
-		% SaveManager.MAX_NAMES
-		+ "when the list is full, a new name replaces the oldest.", 12, Ui.MUTED)
+		"Names are chosen on the finish screen after each run — pick one of these or type a new one. "
+		+ "Up to %d names are kept; when the list is full, a new name replaces the oldest." % SaveManager.MAX_NAMES,
+		12, Ui.MUTED)
 	names_note.custom_minimum_size = Vector2(260, 0)
 	names_box.add_child(names_note)
 
@@ -219,7 +189,7 @@ func _make_header() -> Control:
 	return panel
 
 
-func _entry_row(rank: int, entry: Dictionary, player: String) -> Control:
+func _entry_row(rank: int, entry: Dictionary) -> Control:
 	var bg := Ui.PANEL if rank % 2 == 0 else Color("101828")
 	if rank == 1:
 		bg = Color("2a2410")
@@ -231,8 +201,7 @@ func _entry_row(rank: int, entry: Dictionary, player: String) -> Control:
 	var rank_color := Ui.GOLD if rank == 1 else Ui.TEXT
 	row.add_child(_cell(str(rank), 34, rank_color))
 	var entry_name := str(entry.get("name", "?"))
-	var name_color := Ui.ACCENT if entry_name == player else Ui.TEXT
-	row.add_child(_cell(entry_name, 150, name_color))
+	row.add_child(_cell(entry_name, 150, Ui.TEXT))
 	row.add_child(_cell(Ui.fmt(int(entry.get("score", 0))), 110, Ui.GOLD, HORIZONTAL_ALIGNMENT_RIGHT))
 	row.add_child(_cell(str(entry.get("level", 0)), 60, Ui.TEXT, HORIZONTAL_ALIGNMENT_RIGHT))
 	row.add_child(_cell(str(entry.get("lines", 0)), 60, Ui.TEXT, HORIZONTAL_ALIGNMENT_RIGHT))

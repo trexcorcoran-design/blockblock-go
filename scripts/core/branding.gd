@@ -15,8 +15,8 @@ const NAME := "blockblockgo"
 const SUBTITLE := "FALLING-BLOCK ARCADE"
 const FULL_NAME := "blockblockgo"
 const TAGLINE := "STACK · SURVIVE · GO"
-const VERSION := "1.2.4"
-const VERSION_TAG := "v1.2.4"
+const VERSION := "1.2.5"
+const VERSION_TAG := "v1.2.5"
 
 ## Update source: the public GitHub repository whose Releases page publishes
 ## blockblockgo updates. The update checker reads /releases/latest from here.
@@ -25,6 +25,10 @@ const GITHUB_REPO := "blockblock-go"
 
 ## Public release page template (used for "open download page" actions).
 const RELEASES_URL := "https://github.com/%s/%s/releases/latest"
+
+## Play-in-the-browser build hosted on GitHub Pages (published from the
+## gh-pages branch of the same repository).
+const WEB_URL := "https://%s.github.io/%s/" % [GITHUB_OWNER, GITHUB_REPO]
 
 ## Save file name kept from the previous title so upgrading players keep their
 ## settings, records and milestone progress.

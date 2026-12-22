@@ -249,7 +249,9 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.2.4" and Branding.VERSION_TAG == "v1.2.4", "version is 1.2.4")
+	_check(Branding.VERSION == "1.2.5" and Branding.VERSION_TAG == "v1.2.5", "version is 1.2.5")
+	_check(Branding.WEB_URL == "https://trexcorcoran-design.github.io/blockblock-go/",
+		"web version URL points at the GitHub Pages site")
 	_check(Branding.MODES == ["champions", "classic", "impossible"], "three playable modes in menu order")
 	_check(Branding.mode_name("impossible") == "Impossible Edition", "impossible mode has a display name")
 	_check(Branding.mode_short("impossible") == "IMPOSSIBLE", "impossible mode has a short label")

@@ -11,15 +11,33 @@ html, body, #canvas {
 	border: 0;
 }
 
+html, body {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	overscroll-behavior: none;
+}
+
 body {
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
 	color: white;
 	background-color: black;
-	overflow: hidden;
 	touch-action: none;
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+	-webkit-tap-highlight-color: transparent;
 }
 
 #canvas {
 	display: block;
+	position: fixed;
+	top: 0;
+	left: 0;
 }
 
 #canvas:focus {
@@ -90,6 +108,92 @@ body {
 	z-index: 1;
 }
 		</style>
+		<script>
+// blockblockgo web viewport fit.
+//
+// On phones (most visibly iOS Safari in landscape) the browser's own toolbars
+// cover part of the layout viewport, so the fixed top bar and the pause button
+// ended up underneath the browser chrome. This pins the game to the *visual*
+// viewport (the part actually on screen between the toolbars):
+//   - window.innerWidth / innerHeight report the visual viewport size, which is
+//     what Godot's own GodotDisplayScreen.updateSize() (canvas_resize_policy 2)
+//     reads to size the canvas and its drawing buffer;
+//   - the canvas is positioned fixed at the visual viewport's top-left corner.
+// Godot maps pointer input through canvas.getBoundingClientRect(), so touches
+// stay aligned automatically. Works with every Godot 4 web export.
+(function () {
+	var nativeWidth = window.innerWidth;
+	var nativeHeight = window.innerHeight;
+
+	function visibleRect() {
+		var vv = window.visualViewport;
+		if (vv && vv.width > 0 && vv.height > 0) {
+			return {
+				w: Math.round(vv.width),
+				h: Math.round(vv.height),
+				x: Math.round(vv.offsetLeft || 0),
+				y: Math.round(vv.offsetTop || 0)
+			};
+		}
+		return { w: nativeWidth, h: nativeHeight, x: 0, y: 0 };
+	}
+
+	try {
+		Object.defineProperty(window, 'innerWidth', {
+			configurable: true,
+			get: function () { return visibleRect().w; }
+		});
+		Object.defineProperty(window, 'innerHeight', {
+			configurable: true,
+			get: function () { return visibleRect().h; }
+		});
+	} catch (e) {
+		// Very old browsers: the canvas still follows the layout viewport.
+	}
+
+	var lastW = -1;
+	var lastH = -1;
+
+	function applyCanvasPosition() {
+		var c = document.getElementById('canvas');
+		if (!c) {
+			return;
+		}
+		var r = visibleRect();
+		c.style.setProperty('position', 'fixed', 'important');
+		c.style.setProperty('left', r.x + 'px', 'important');
+		c.style.setProperty('top', r.y + 'px', 'important');
+	}
+
+	function refresh() {
+		applyCanvasPosition();
+		var r = visibleRect();
+		if (r.w !== lastW || r.h !== lastH) {
+			lastW = r.w;
+			lastH = r.h;
+			// Tell the engine the play area changed; it re-reads innerWidth /
+			// innerHeight (now the visual viewport) and resizes the canvas.
+			window.dispatchEvent(new Event('resize'));
+		}
+	}
+
+	window.__bbgRefreshViewport = refresh;
+	window.addEventListener('resize', applyCanvasPosition);
+	window.addEventListener('orientationchange', function () {
+		setTimeout(refresh, 60);
+		setTimeout(refresh, 300);
+		setTimeout(refresh, 800);
+	});
+	if (window.visualViewport) {
+		window.visualViewport.addEventListener('resize', refresh);
+		window.visualViewport.addEventListener('scroll', refresh);
+	}
+	document.addEventListener('DOMContentLoaded', refresh);
+	window.addEventListener('load', refresh);
+	// Safety net for browsers that do not fire reliable viewport events.
+	setInterval(refresh, 250);
+})();
+		</script>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
 
@@ -111,7 +215,7 @@ body {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":2342112,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":2404924,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 

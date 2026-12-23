@@ -20,6 +20,8 @@ static var start_mode := "champions"
 const MODE_CLASSIC := "classic"
 const MODE_CHAMPIONS := "champions"
 const MODE_IMPOSSIBLE := "impossible"
+const MODE_POWERUP := "powerup"
+const SOLO_MODES: Array[String] = [MODE_CLASSIC, MODE_CHAMPIONS, MODE_IMPOSSIBLE, MODE_POWERUP]
 
 const CLASSIC_FIELD_W := 10
 const CLASSIC_FIELD_H := 20
@@ -111,6 +113,38 @@ var _soft_progress := 0
 var _garbage_timer := 0.0
 var _garbage_interval := IMPOSSIBLE_GARBAGE_INTERVAL
 
+# Session: Pass & Play (one device, taking turns) or LAN (one device per player).
+# Both are races to a line goal and never send garbage to another player.
+var _party := false
+var _lan := false
+var _player_label := ""
+var _goal_override := 0
+
+# Power-Up Edition: every line clear grants the next power-up in a rotating
+# set, and its tier grows with the player's total cleared lines.
+var _power_clears := 0
+var _power_slow_tier := 0
+var _power_slow_left := 0.0
+var _power_score_tier := 0
+var _power_score_left := 0.0
+var _power_shield_tier := 0
+var _power_shield_charges := 0
+var _power_label: Label
+var _hud_power_text := ""
+
+# LAN overlay / progress bookkeeping.
+var _net_progress_timer := 0.0
+var _net_last_lines := -1
+var _net_last_score := -1
+var _net_last_elapsed := -1
+var _net_last_over := false
+var _lan_players_box: VBoxContainer
+var _lan_overlay_kind := ""   # "" | "waiting" | "final" | "ended"
+var _lan_overlay_message := ""
+var _lan_finished_sig := ""
+var _lan_ended := false
+var _party_handoff := false
+
 # Victory / finish overlays and local leaderboard name entry.
 var _won := false
 var _win_result: Dictionary = {}
@@ -167,10 +201,24 @@ var _hud_goal_target := -1
 
 
 func _ready() -> void:
-	mode = start_mode if start_mode in [MODE_CLASSIC, MODE_CHAMPIONS, MODE_IMPOSSIBLE] else MODE_CHAMPIONS
+	_party = PartyManager.active
+	_lan = NetPlay.session_active and NetPlay.match_running
+	if _party:
+		mode = MODE_POWERUP if PartyManager.mode == "powerup" else MODE_CHAMPIONS
+		_player_label = PartyManager.current_player()
+		_goal_override = PartyManager.goal
+	elif _lan:
+		mode = MODE_POWERUP if NetPlay.match_mode == "powerup" else MODE_CHAMPIONS
+		_player_label = NetPlay.local_player_name()
+		_goal_override = NetPlay.goal
+	else:
+		mode = start_mode if start_mode in SOLO_MODES else MODE_CHAMPIONS
 	level = 0 if mode == MODE_CLASSIC else 1
 	_touch_ui = Device.touch_ui()
-	Audio.set_music_context(mode)
+	if mode == MODE_POWERUP:
+		Audio.set_music_context("champions")
+	else:
+		Audio.set_music_context(mode)
 
 	board = Board.new(CLASSIC_FIELD_W, CLASSIC_FIELD_H)
 	_build_ui()
@@ -181,11 +229,22 @@ func _ready() -> void:
 	# The pause/game-over overlay must stay above the touch layer.
 	if _overlay != null and _overlay.get_parent() == self:
 		move_child(_overlay, get_child_count() - 1)
+	if _lan:
+		NetPlay.progress_changed.connect(_on_net_progress)
+		NetPlay.match_ended.connect(_on_net_match_ended)
+		NetPlay.session_ended.connect(_on_net_session_ended)
+		NetPlay.returned_to_lobby.connect(_on_net_returned_to_lobby)
 	_start_game()
+	if _party:
+		call_deferred("_show_party_handoff")
 
 
 func _exit_tree() -> void:
 	_release_touch()
+	# A run that is torn down mid-match (quitting to the menu, window closed)
+	# never reports a finish, so make sure the other LAN players are told.
+	if _lan and not _lan_ended and NetPlay.session_active and NetPlay.match_running:
+		NetPlay.leave(true)
 
 
 ## Drops every held touch button and queued tap (pause, game over, leaving).
@@ -194,13 +253,38 @@ func _release_touch() -> void:
 		_touch.release_all()
 
 
-## True for every mode that uses the modern rules (Champions and Impossible).
+## True for every mode that uses the modern rules (Champions, Impossible and Power-Up).
 func _modern() -> bool:
 	return mode != MODE_CLASSIC
 
 
 func _impossible() -> bool:
 	return mode == MODE_IMPOSSIBLE
+
+
+func _powerups() -> bool:
+	return mode == MODE_POWERUP
+
+
+## True during a Pass & Play party or a LAN match. Multiplayer runs never touch
+## the local leaderboard, personal bests, statistics or milestones.
+func _multiplayer() -> bool:
+	return _party or _lan
+
+
+## Lines needed to win this run: the party/LAN race goal when in a multiplayer
+## session, otherwise the mode's own goal.
+func _goal() -> int:
+	if _goal_override > 0:
+		return _goal_override
+	return Branding.win_lines(mode)
+
+
+## Scene changes from multiplayer overlays only when this game is the running
+## scene, so an embedded test instance can never replace the test scene.
+func _go_scene(path: String) -> void:
+	if get_tree().current_scene == self:
+		get_tree().change_scene_to_file(path)
 
 
 func _lock_delay() -> float:
@@ -249,6 +333,23 @@ func _start_game() -> void:
 	_hud_best_text = ""
 	_hud_goal_now = -1
 	_hud_goal_target = -1
+	_power_clears = 0
+	_power_slow_tier = 0
+	_power_slow_left = 0.0
+	_power_score_tier = 0
+	_power_score_left = 0.0
+	_power_shield_tier = 0
+	_power_shield_charges = 0
+	_hud_power_text = ""
+	_net_progress_timer = 0.0
+	_net_last_lines = -1
+	_net_last_score = -1
+	_net_last_over = false
+	_net_last_elapsed = 1
+	_lan_ended = false
+	if _multiplayer() and mode != MODE_CLASSIC:
+		# Every player in a party or LAN match gets the same piece sequence.
+		seed(PartyManager.seed_value if _party else NetPlay.seed_value)
 	if mode == MODE_CLASSIC:
 		_nes_lfsr = 0x8988
 		_nes_spawn_count = 0
@@ -338,6 +439,17 @@ func _build_ui() -> void:
 	if _impossible():
 		mode_label = "IMPOSSIBLE EDITION - rising garbage"
 		mode_color = Ui.BAD
+	elif _powerups():
+		mode_label = "POWER-UP EDITION - clear lines for power-ups"
+		mode_color = Ui.ORANGE
+	if _party:
+		mode_label = "PASS & PLAY · %s · %s (%d/%d)" % [
+			MatchRules.mode_title(PartyManager.mode), _player_label,
+			PartyManager.turn + 1, PartyManager.players.size()]
+		mode_color = Ui.GOLD
+	elif _lan:
+		mode_label = "LAN %s · %s" % [MatchRules.mode_title(NetPlay.match_mode), _player_label]
+		mode_color = Ui.GOLD
 	top_row.add_child(Ui.label(mode_label, 16, mode_color))
 	var top_spacer := Control.new()
 	top_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -382,20 +494,36 @@ func _build_ui() -> void:
 		hold_panel.add_child(hold_box)
 		left.add_child(hold_panel)
 
+	if _powerups():
+		var power_panel := Ui.panel()
+		power_panel.add_theme_stylebox_override("panel",
+			Ui.style(Ui.PANEL, 12, Color(Ui.ORANGE, 0.55), 1, 14))
+		var power_box := Ui.vbox(4)
+		power_box.add_child(Ui.section("POWER-UP", 13))
+		_power_label = Ui.wrapped("", 12, Ui.TEXT)
+		_power_label.custom_minimum_size = Vector2(140, 0)
+		power_box.add_child(_power_label)
+		power_panel.add_child(power_box)
+		left.add_child(power_panel)
+
 	var session := _make_stat("SESSION", 20)
 	left.add_child(session["panel"])
 	_time_label = session["value"]
 	_pieces_label = Ui.label("", 15, Ui.MUTED)
 	(session["panel"].get_child(0) as VBoxContainer).add_child(_pieces_label)
 
-	var best := _make_stat("PERSONAL BEST", 20)
-	left.add_child(best["panel"])
-	_best_label = best["value"]
+	if not _multiplayer():
+		var best := _make_stat("PERSONAL BEST", 20)
+		left.add_child(best["panel"])
+		_best_label = best["value"]
 
 	var goal := _make_stat("WIN GOAL", 20)
 	_goal_label = goal["value"]
 	goal["value"].add_theme_color_override("font_color", Ui.GOOD)
 	left.add_child(goal["panel"])
+
+	if _lan:
+		_build_lan_panel(left)
 
 	# ------------------------------------------------ playfield
 	view = PlayfieldView.new()
@@ -590,7 +718,7 @@ func _spawn_nes(orientation: int) -> void:
 	_nes_fall_timer = 0
 	_nes_soft_frames = 0
 	if not board.can_place(Tetromino.nes_blocks(orientation), piece_pos):
-		_game_over()
+		_game_over(true)
 
 
 func _spawn_piece(type: String) -> void:
@@ -606,7 +734,7 @@ func _spawn_piece(type: String) -> void:
 	_move_dir = 0
 	_move_timer = 0.0
 	if not board.can_place(_blocks(), piece_pos):
-		_game_over()
+		_game_over(true)
 
 
 func _step_down() -> bool:
@@ -755,6 +883,10 @@ func _physics_process(delta: float) -> void:
 		return
 
 	elapsed += delta
+	if _lan:
+		_tick_net(delta)
+	if _powerups():
+		_tick_powerups(delta)
 
 	if mode == MODE_CLASSIC:
 		_classic_process()
@@ -981,18 +1113,24 @@ func _gravity_interval() -> float:
 	if mode == MODE_CLASSIC:
 		var frames: int = CLASSIC_SPEED[mini(level, CLASSIC_SPEED.size() - 1)]
 		return float(frames) / 60.0
+	var interval := 0.016
 	if _impossible():
 		# Starts about ten times faster than Champions and reaches the floor
 		# around level 12.
-		return clampf(IMPOSSIBLE_GRAVITY_START - float(level - 1) * 0.008,
+		interval = clampf(IMPOSSIBLE_GRAVITY_START - float(level - 1) * 0.008,
 			IMPOSSIBLE_GRAVITY_FLOOR, IMPOSSIBLE_GRAVITY_START)
-	# Guideline curve, with a practical floor so level 100+ stays playable.
-	if level >= 100:
-		return 0.016
-	var base := 0.8 - float(level - 1) * 0.007
-	if base <= 0.0:
-		return 0.016
-	return clampf(pow(base, level - 1), 0.016, 1.0)
+	elif level >= 100:
+		# Guideline curve, with a practical floor so level 100+ stays playable.
+		interval = 0.016
+	else:
+		var base := 0.8 - float(level - 1) * 0.007
+		if base <= 0.0:
+			interval = 0.016
+		else:
+			interval = clampf(pow(base, level - 1), 0.016, 1.0)
+	if _powerups() and _power_slow_left > 0.0 and _power_slow_tier > 0:
+		interval *= Powerups.slow_factor(_power_slow_tier)
+	return interval
 
 
 func _handle_gravity(delta: float) -> void:
@@ -1110,6 +1248,8 @@ func _lock_piece() -> void:
 			difficult = n == 4 or (is_tspin and n > 0)
 			var had_b2b := _b2b
 			points = Scoring.champions_clear(n, is_tspin, tspin == 1, had_b2b, _combo, level)
+			if _power_score_left > 0.0 and _power_score_tier > 0:
+				points *= Powerups.score_multiplier(_power_score_tier)
 			score += points
 			if difficult:
 				_b2b = true
@@ -1141,13 +1281,190 @@ func _lock_piece() -> void:
 		else:
 			Audio.play("clear")
 
+		if _powerups():
+			_grant_powerup(n)
 		_check_milestones()
 		_update_hud()
-		if not _won and lines >= Branding.win_lines(mode):
+		if not _won and lines >= _goal():
 			_win_game()
 	else:
 		_combo = -1
 		_spawn_next()
+
+
+# ---------------------------------------------------------- Power-Up Edition
+
+## Counts down the timed power-ups (SLOW and SCORE SURGE) while the run is live.
+func _tick_powerups(delta: float) -> void:
+	if _power_slow_left > 0.0:
+		_power_slow_left = maxf(0.0, _power_slow_left - delta)
+		if _power_slow_left <= 0.0:
+			_power_slow_tier = 0
+	if _power_score_left > 0.0:
+		_power_score_left = maxf(0.0, _power_score_left - delta)
+		if _power_score_left <= 0.0:
+			_power_score_tier = 0
+
+
+## One-line summary for the POWER-UP HUD panel.
+func _power_hud_text() -> String:
+	var parts: Array[String] = []
+	if _power_slow_left > 0.0 and _power_slow_tier > 0:
+		parts.append("SLOW x%.2f · %ds" % [Powerups.slow_factor(_power_slow_tier), int(ceil(_power_slow_left))])
+	if _power_score_left > 0.0 and _power_score_tier > 0:
+		parts.append("SURGE x%d · %ds" % [Powerups.score_multiplier(_power_score_tier), int(ceil(_power_score_left))])
+	if _power_shield_charges > 0:
+		parts.append("SHIELD x%d" % _power_shield_charges)
+	if parts.is_empty():
+		return "Next clear: %s" % str(Powerups.NAMES.get(Powerups.pick(_power_clears), "POWER-UP"))
+	return "\n".join(parts)
+
+
+## Called after a line clear in Power-Up Edition. The power-up rotates with
+## every clear and its tier comes from the player's total cleared lines.
+func _grant_powerup(lines_cleared: int) -> void:
+	var id := Powerups.pick(_power_clears)
+	_power_clears += 1
+	var tier := Powerups.tier_for(lines, lines_cleared)
+	match id:
+		"slow":
+			_power_slow_tier = tier
+			_power_slow_left = Powerups.slow_duration(tier)
+		"double":
+			_power_score_tier = tier
+			_power_score_left = Powerups.score_duration(tier)
+		"laser":
+			_laser_sweep(Powerups.laser_rows(tier))
+		"shield":
+			if _power_shield_charges <= 0:
+				_power_shield_tier = tier
+			else:
+				_power_shield_tier = maxi(_power_shield_tier, tier)
+			_power_shield_charges = mini(Powerups.MAX_SHIELDS,
+				_power_shield_charges + Powerups.shield_charges(tier))
+	Audio.play("powerup")
+	_queue_powerup_banner(id, tier, lines_cleared)
+
+
+func _queue_powerup_banner(id: String, tier: int, lines_cleared: int) -> void:
+	var entry: Dictionary = {
+		"kind": "powerup",
+		"title": "%s — TIER %d" % [str(Powerups.NAMES.get(id, id)), tier],
+		"text": Powerups.describe(id, tier, lines_cleared),
+		"fact": str(Powerups.RULES.get(id, "")),
+		"color": Powerups.COLORS.get(id, Ui.ACCENT),
+	}
+	# Keep at most two banners waiting behind the one on screen.
+	if _toast_queue.size() < 2:
+		_toast_queue.append(entry)
+	if not _toast_busy:
+		_show_next_toast()
+
+
+## Lowest `count` rows that still hold at least one block, bottom row first.
+func _lowest_occupied_rows(count: int) -> Array[int]:
+	var out: Array[int] = []
+	if count <= 0 or board == null:
+		return out
+	for y in range(board.height - 1, -1, -1):
+		if out.size() >= count:
+			break
+		for x in range(board.width):
+			if board.cells[y][x] != -1:
+				out.append(y)
+				break
+	return out
+
+
+## LASER SWEEP: removes the lowest occupied rows straight away. Those rows count
+## as cleared lines and score like single-line clears, so the sweep helps both
+## survival and the climb toward the goal.
+func _laser_sweep(count: int) -> void:
+	var rows := _lowest_occupied_rows(count)
+	if rows.is_empty():
+		return
+	board.clear_rows(rows)
+	if bool(SaveManager.setting("effects", true)) and view != null:
+		view.set_flash(rows)
+	var cleared := rows.size()
+	lines += cleared
+	var level_before := level
+	level = 1 + lines / 10
+	var points := cleared * 100 * maxi(level, 1)
+	if _power_score_left > 0.0 and _power_score_tier > 0:
+		points *= Powerups.score_multiplier(_power_score_tier)
+	score += points
+	if level > level_before:
+		Audio.play("levelup")
+
+
+func _queue_shield_banner(rows_cleared: int, charges_left: int) -> void:
+	var entry: Dictionary = {
+		"kind": "powerup",
+		"title": "SHIELD ABSORBED THE TOP-OUT",
+		"text": "Cleared %d bottom row%s · %d charge%s left" % [
+			rows_cleared, "" if rows_cleared == 1 else "s",
+			charges_left, "" if charges_left == 1 else "s"],
+		"fact": str(Powerups.RULES.get("shield", "")),
+		"color": Powerups.COLORS.get("shield", Ui.GOOD),
+	}
+	if _toast_queue.size() < 2:
+		_toast_queue.append(entry)
+	if not _toast_busy:
+		_show_next_toast()
+
+
+## SHIELD absorbs a top-out: consumes one stored charge, clears the lowest
+## occupied rows and lets the run continue. `from_spawn` is true when the
+## piece had no room at the spawn point (as opposed to locking above the
+## ceiling). Returns true when play was rescued.
+func _shield_rescue(from_spawn: bool) -> bool:
+	if _power_shield_charges <= 0:
+		return false
+	var rows_to_clear := Powerups.shield_rows(maxi(1, _power_shield_tier))
+	_power_shield_charges -= 1
+	if _power_shield_charges <= 0:
+		_power_shield_tier = 0
+	_clearing = 0.0
+	_combo = -1
+	hold_used = false
+	var cleared := 0
+	var rows := _lowest_occupied_rows(rows_to_clear)
+	if not rows.is_empty():
+		board.clear_rows(rows)
+		if bool(SaveManager.setting("effects", true)) and view != null:
+			view.set_flash(rows)
+		cleared = rows.size()
+		lines += cleared
+		var level_before := level
+		level = 1 + lines / 10
+		score += cleared * 100 * maxi(level, 1)
+		if level > level_before:
+			Audio.play("levelup")
+	Audio.play("powerup")
+	_queue_shield_banner(cleared, _power_shield_charges)
+	_gravity_timer = 0.0
+	_lock_timer = 0.0
+	_lock_resets = 0
+	if from_spawn and piece_type != "" and board.can_place(_blocks(), piece_pos):
+		# The blocked piece now fits at the spawn point; keep it falling.
+		_check_milestones()
+		_update_view()
+		_update_hud()
+		if not _won and lines >= _goal():
+			_win_game()
+			return false
+		return state == "playing"
+	# The offending piece is gone (or still has no room): bring in the next one.
+	_spawn_next()
+	if state == "playing":
+		_check_milestones()
+		_update_view()
+		_update_hud()
+		if not _won and lines >= _goal():
+			_win_game()
+			return false
+	return state == "playing"
 
 
 # ------------------------------------------------------- NES lock / clear
@@ -1230,7 +1547,7 @@ func _finish_clear() -> void:
 		board.clear_rows(_pending_clear_rows)
 		_pending_clear_rows = []
 	_nes_score_lock(cleared)
-	if not _won and lines >= Branding.win_lines(mode):
+	if not _won and lines >= _goal():
 		_win_game()
 		return
 	if lines >= NES_KILL_LINES:
@@ -1244,6 +1561,10 @@ func _finish_clear() -> void:
 
 
 func _check_milestones() -> void:
+	# Party and LAN runs are throwaway races: they never mark milestones or
+	# touch the single-player save.
+	if _multiplayer():
+		return
 	var snapshot := {
 		"level": level,
 		"score": score,
@@ -1253,7 +1574,10 @@ func _check_milestones() -> void:
 		"combo": maxi(_max_combo, 0),
 	}
 	var achieved: Dictionary = SaveManager.achieved_milestones()
-	var fresh: Array = Milestones.check(mode, snapshot, achieved)
+	# Power-Up Edition uses the modern rules and climbs the same milestone
+	# ladder as Champions Edition.
+	var milestone_mode := "champions" if mode == MODE_POWERUP else mode
+	var fresh: Array = Milestones.check(milestone_mode, snapshot, achieved)
 	if fresh.is_empty():
 		return
 	for entry in fresh:
@@ -1341,13 +1665,18 @@ func _update_hud() -> void:
 			_hud_best_text = best_text
 			_best_label.text = best_text
 	if _goal_label != null:
-		var target := Branding.win_lines(mode)
+		var target := _goal()
 		var now := mini(lines, target)
 		if now != _hud_goal_now or target != _hud_goal_target:
 			_hud_goal_now = now
 			_hud_goal_target = target
 			_goal_label.text = "%d / %d" % [now, target]
 			resized = true
+	if _power_label != null:
+		var power_text := _power_hud_text()
+		if power_text != _hud_power_text:
+			_hud_power_text = power_text
+			_power_label.text = power_text
 	if resized and _play_holder != null and _play_row != null and not _touch_portrait():
 		# Only remeasure the row when a number actually grew or shrank, never
 		# on idle ticks. Growing score labels can widen the row; keep it centred.
@@ -1393,7 +1722,7 @@ func _toggle_pause() -> void:
 		state = "paused"
 		_release_touch()
 		_build_pause_overlay()
-	elif state == "paused":
+	elif state == "paused" and not _party_handoff:
 		state = "playing"
 		_move_dir = 0
 		_move_timer = 0.0
@@ -1425,12 +1754,21 @@ func _build_pause_overlay() -> void:
 	resume.pressed.connect(_toggle_pause)
 	box.add_child(resume)
 
-	var restart := Ui.button("RESTART RUN", 20, false)
-	restart.pressed.connect(func() -> void: get_tree().reload_current_scene())
-	box.add_child(restart)
+	if not _lan:
+		# Party turns and solo runs can restart from scratch; in a LAN match a
+		# restart would leave the other players with stale progress, so only
+		# leaving is offered there.
+		var restart_text := "RESTART TURN" if _party else "RESTART RUN"
+		var restart := Ui.button(restart_text, 20, false)
+		restart.pressed.connect(func() -> void: get_tree().reload_current_scene())
+		box.add_child(restart)
 
-	var quit := Ui.button("MAIN MENU", 20, false)
-	quit.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	var quit_text := "LEAVE MATCH" if _lan else "MAIN MENU"
+	var quit := Ui.button(quit_text, 20, false)
+	if _lan:
+		quit.pressed.connect(_leave_multiplayer)
+	else:
+		quit.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
 	box.add_child(quit)
 
 	resume.grab_focus()
@@ -1443,9 +1781,14 @@ func _clear_overlay() -> void:
 
 # -------------------------------------------------------------- game over
 
-func _game_over() -> void:
-	if state == "over":
+func _game_over(from_spawn: bool = false) -> void:
+	if state == "over" or state == "won":
 		return
+	# Power-Up Edition: a stored SHIELD charge absorbs the top-out instead of
+	# ending the run. It clears the lowest rows and play continues.
+	if _powerups() and _power_shield_charges > 0:
+		if _shield_rescue(from_spawn) or state == "won":
+			return
 	state = "over"
 	_release_touch()
 	if not _crash:
@@ -1466,6 +1809,9 @@ func _game_over() -> void:
 		"combo": maxi(_max_combo, 0),
 		"pieces": pieces,
 	}
+	if _multiplayer():
+		_finish_multiplayer(false)
+		return
 
 	_over_pending = true
 	if mode == MODE_CLASSIC and not _crash:
@@ -1592,6 +1938,9 @@ func _win_game() -> void:
 		"pieces": pieces,
 		"won": true,
 	}
+	if _multiplayer():
+		_finish_multiplayer(true)
+		return
 	_show_win_overlay()
 
 
@@ -1740,6 +2089,8 @@ func _record_win(chosen: String) -> void:
 
 
 func _record_finish(chosen: String) -> void:
+	if _multiplayer():
+		return
 	if _win_recorded or not (state == "won" or state == "over") or _win_result.is_empty():
 		return
 	var clean := chosen.strip_edges()
@@ -1794,6 +2145,451 @@ func _leave_finish(retry: bool) -> void:
 	else:
 		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 
+# ---------------------------------------------------------- multiplayer UI
+
+## Small live opponents panel in the left column during a LAN match.
+func _build_lan_panel(parent: VBoxContainer) -> void:
+	var panel := Ui.panel()
+	var box := Ui.vbox(4)
+	box.add_child(Ui.section("OPPONENTS", 13))
+	_lan_players_box = Ui.vbox(3)
+	box.add_child(_lan_players_box)
+	panel.add_child(box)
+	parent.add_child(panel)
+	_update_lan_panel()
+
+
+func _update_lan_panel() -> void:
+	if _lan_players_box == null or not is_instance_valid(_lan_players_box):
+		return
+	for child in _lan_players_box.get_children():
+		child.queue_free()
+	var me := NetPlay.local_id()
+	var target := NetPlay.goal if NetPlay.goal > 0 else MatchRules.GOAL
+	for id in NetPlay.order:
+		if not NetPlay.players.has(id):
+			continue
+		var p: Dictionary = NetPlay.players[id]
+		var is_me := int(id) == me
+		var name_text := str(p.get("name", "PLAYER"))
+		if is_me:
+			name_text += " (YOU)"
+		elif bool(p.get("won", false)):
+			name_text += " · WON"
+		elif bool(p.get("finished", false)):
+			name_text += " · OUT"
+		var color := Ui.ACCENT if is_me else (Ui.GOLD if bool(p.get("won", false)) else Ui.TEXT)
+		var row := Ui.label(name_text.left(18), 11, color)
+		row.clip_text = true
+		_lan_players_box.add_child(row)
+		_lan_players_box.add_child(Ui.label("%d/%d · %s" % [
+			int(p.get("lines", 0)), target, Ui.fmt(int(p.get("score", 0)))], 11, Ui.MUTED))
+
+
+## Live standings derived from the LAN roster (final standings come from NetPlay).
+func _lan_live_standings() -> Array:
+	var entries: Array = []
+	for id in NetPlay.order:
+		if not NetPlay.players.has(id):
+			continue
+		var p: Dictionary = NetPlay.players[id]
+		entries.append({
+			"id": int(id), "name": str(p.get("name", "PLAYER")),
+			"lines": int(p.get("lines", 0)), "score": int(p.get("score", 0)),
+			"elapsed": float(p.get("elapsed", 0.0)),
+			"won": bool(p.get("won", false)),
+		})
+	return MatchRules.rank_entries(entries)
+
+
+func _lan_sig() -> String:
+	var parts: Array[String] = []
+	for id in NetPlay.order:
+		if NetPlay.players.has(id):
+			var p: Dictionary = NetPlay.players[id]
+			parts.append("%d:%s:%s:%d" % [int(id), str(p.get("finished", false)),
+				str(p.get("won", false)), int(p.get("rank", 0))])
+	return ",".join(parts)
+
+
+## Shared standings table: rank, name, lines, score, time.
+func _add_standings(parent: VBoxContainer, standings: Array, highlight_id: int = -99) -> void:
+	if standings.is_empty():
+		return
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.add_theme_constant_override("h_separation", 18)
+	grid.add_theme_constant_override("v_separation", 5)
+	for raw in standings:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var e: Dictionary = raw
+		var rank := int(e.get("rank", 0))
+		var pending := bool(e.get("pending", false))
+		var is_highlight := int(e.get("id", -99)) == highlight_id
+		var name_text := str(e.get("name", "PLAYER"))
+		if is_highlight:
+			name_text += " (YOU)"
+		grid.add_child(Ui.label("#%d" % rank if rank > 0 else "-", 15, Ui.GOLD if rank == 1 else Ui.MUTED))
+		grid.add_child(Ui.label(name_text.left(18), 15, Ui.ACCENT if is_highlight else Ui.TEXT))
+		grid.add_child(Ui.label("pending" if pending else "%d lines" % int(e.get("lines", 0)), 15, Ui.MUTED if pending else Ui.TEXT))
+		grid.add_child(Ui.label("-" if pending else Ui.fmt(int(e.get("score", 0))), 15, Ui.MUTED if pending else Ui.GOLD))
+		grid.add_child(Ui.label("-" if pending else Ui.clock(float(e.get("elapsed", 0.0))), 15, Ui.MUTED))
+	var grid_center := CenterContainer.new()
+	grid_center.add_child(grid)
+	parent.add_child(grid_center)
+
+
+# -------------------------------------------------------- Pass & Play party
+
+## Shown before each player's turn (and the first thing after loading the game
+## scene in a party). The run is frozen until the current player presses START.
+func _show_party_handoff() -> void:
+	if not _party:
+		return
+	state = "paused"
+	_party_handoff = true
+	_release_touch()
+	_clear_overlay()
+	_overlay.visible = true
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.9)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(600, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(10)
+	panel.add_child(box)
+
+	box.add_child(Ui.title("PASS & PLAY", 20, Ui.GOLD))
+	box.add_child(Ui.title(PartyManager.current_player(), 42, Ui.TEXT))
+	var sub := Ui.label("Player %d of %d · %s · first to %d lines" % [
+		PartyManager.turn + 1, PartyManager.players.size(),
+		MatchRules.mode_title(PartyManager.mode), PartyManager.goal], 16, Ui.ACCENT)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(sub)
+	var rules := Ui.wrapped(MatchRules.mode_rules(PartyManager.mode), 14, Ui.MUTED)
+	rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rules.custom_minimum_size = Vector2(520, 0)
+	box.add_child(rules)
+
+	var played: Array[String] = []
+	for i in range(PartyManager.players.size()):
+		if PartyManager.has_result(i):
+			var r: Dictionary = PartyManager.results[i]
+			played.append("%s — %d lines · %s%s" % [
+				PartyManager.players[i], int(r.get("lines", 0)), _num(int(r.get("score", 0))),
+				" · GOAL" if bool(r.get("won", false)) else ""])
+	if not played.is_empty():
+		var prev := Ui.label("Already played:\n" + "\n".join(played), 13, Ui.MUTED)
+		prev.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(prev)
+
+	box.add_child(Ui.spacer(4))
+	var start := Ui.button("START MY TURN", 22)
+	start.pressed.connect(_begin_party_turn)
+	box.add_child(start)
+	var quit := Ui.button("LEAVE PARTY", 18, false)
+	quit.pressed.connect(_leave_multiplayer)
+	box.add_child(quit)
+	start.grab_focus()
+
+
+## Unfreezes the board once the current party player is ready.
+func _begin_party_turn() -> void:
+	if not _party or state != "paused":
+		return
+	_party_handoff = false
+	state = "playing"
+	_move_dir = 0
+	_move_timer = 0.0
+	_gravity_timer = 0.0
+	_lock_timer = 0.0
+	_clear_overlay()
+
+
+## Shows the finished turn and either hands over to the next player or, after
+## the last turn, presents the ranked party standings.
+func _show_party_result(won: bool) -> void:
+	_clear_overlay()
+	_overlay.visible = true
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.9)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var last := PartyManager.is_last_turn()
+	var standings: Array = PartyManager.standings() if last else []
+
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(620, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(10)
+	panel.add_child(box)
+
+	if last:
+		var winner_name := str(PartyManager.current_player())
+		if not standings.is_empty() and typeof(standings[0]) == TYPE_DICTIONARY:
+			winner_name = str((standings[0] as Dictionary).get("name", winner_name))
+		box.add_child(Ui.title("PARTY COMPLETE!", 22, Ui.ACCENT))
+		box.add_child(Ui.title("%s WINS!" % winner_name.left(18).to_upper(), 40, Ui.GOLD))
+	else:
+		box.add_child(Ui.title("GOAL REACHED!" if won else "TOPPED OUT", 38,
+			Ui.GOLD if won else Ui.BAD))
+		box.add_child(Ui.title("%s — TURN COMPLETE" % PartyManager.current_player().left(18), 20, Ui.ACCENT))
+
+	var summary := Ui.label("%d lines · %s points · %s" % [lines, _num(score), _clock(elapsed)], 16, Ui.TEXT)
+	summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(summary)
+
+	if last:
+		box.add_child(Ui.spacer(2))
+		var head := Ui.section("FINAL STANDINGS", 14)
+		head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(head)
+		_add_standings(box, standings)
+		box.add_child(Ui.spacer(4))
+		var actions := Ui.hbox(10)
+		actions.alignment = BoxContainer.ALIGNMENT_CENTER
+		box.add_child(actions)
+		var rematch := Ui.button("REMATCH", 18, true, 220)
+		rematch.custom_minimum_size = Vector2(220, 46)
+		rematch.pressed.connect(_party_rematch)
+		actions.add_child(rematch)
+		var menu := Ui.button("LEAVE PARTY", 18, false, 220)
+		menu.custom_minimum_size = Vector2(220, 46)
+		menu.pressed.connect(_leave_multiplayer)
+		actions.add_child(menu)
+		rematch.grab_focus()
+	else:
+		var next_name := str(PartyManager.players[mini(PartyManager.turn + 1, PartyManager.players.size() - 1)])
+		var nxt := Ui.label("Next up: player %d — %s" % [PartyManager.turn + 2, next_name.left(18)], 18, Ui.GOLD)
+		nxt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(nxt)
+		box.add_child(Ui.spacer(4))
+		var go := Ui.button("PASS TO %s" % next_name.left(16).to_upper(), 22)
+		go.pressed.connect(_party_next_turn)
+		box.add_child(go)
+		var quit := Ui.button("LEAVE PARTY", 18, false)
+		quit.pressed.connect(_leave_multiplayer)
+		box.add_child(quit)
+		go.grab_focus()
+
+
+func _party_next_turn() -> void:
+	if not _party:
+		return
+	PartyManager.advance()
+	_clear_overlay()
+	_go_scene("res://scenes/game.tscn")
+
+
+func _party_rematch() -> void:
+	if not _party:
+		return
+	PartyManager.reset_results()
+	_clear_overlay()
+	_go_scene("res://scenes/game.tscn")
+
+
+# -------------------------------------------------------------- LAN session
+
+## Called once when a run ends (goal reached, top-out or kill screen) while a
+## party or LAN match is active. Never touches the local leaderboard.
+func _finish_multiplayer(won: bool) -> void:
+	var result := {
+		"won": won, "lines": lines, "score": score, "elapsed": elapsed,
+		"level": level, "pieces": pieces, "tetrises": tetrises, "tspins": tspins,
+	}
+	if _party:
+		PartyManager.record_result(result)
+		_show_party_result(won)
+	elif _lan:
+		# Show the waiting panel first: reporting the finish can end the whole
+		# match straight away (host, or last player still running) and that
+		# switches the overlay to the final standings.
+		_lan_overlay_kind = "waiting"
+		_lan_finished_sig = _lan_sig()
+		_show_lan_overlay()
+		NetPlay.report_finish(result)
+
+
+## Pushes this player's live progress to the other LAN players while playing.
+func _tick_net(delta: float) -> void:
+	if not _lan or _lan_ended or NetPlay.match_over or not NetPlay.session_active:
+		return
+	_net_progress_timer -= delta
+	if _net_progress_timer > 0.0 and lines == _net_last_lines and score == _net_last_score:
+		return
+	_net_progress_timer = NetPlay.PROGRESS_INTERVAL
+	_net_last_lines = lines
+	_net_last_score = score
+	_net_last_elapsed = int(elapsed)
+	_net_last_over = false
+	NetPlay.push_progress(lines, score, false, elapsed)
+
+
+func _on_net_progress() -> void:
+	if not _lan:
+		return
+	_update_lan_panel()
+	if _lan_overlay_kind == "waiting":
+		var sig := _lan_sig()
+		if sig != _lan_finished_sig:
+			_lan_finished_sig = sig
+			_show_lan_overlay()
+
+
+## Rebuilds the LAN waiting / final / ended overlay.
+func _show_lan_overlay() -> void:
+	_clear_overlay()
+	_overlay.visible = true
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.9)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+
+	var kind := _lan_overlay_kind
+	var final := kind == "final" or kind == "ended"
+	var target := NetPlay.goal if NetPlay.goal > 0 else MatchRules.GOAL
+
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(640, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(10)
+	panel.add_child(box)
+
+	var title_text := "MATCH COMPLETE"
+	var title_color := Ui.TEXT
+	var detail := _lan_overlay_message
+	if kind == "waiting":
+		title_text = "GOAL REACHED!" if _won else "TOPPED OUT"
+		title_color = Ui.GOLD if _won else Ui.BAD
+		detail = "Waiting for the other players to finish…"
+	elif kind == "final":
+		title_text = "YOU WIN!" if NetPlay.local_won else "MATCH COMPLETE"
+		title_color = Ui.GOLD if NetPlay.local_won else Ui.TEXT
+		detail = ""
+		if NetPlay.local_won:
+			detail = "First to the %d-line goal!" % target
+		else:
+			for entry in NetPlay.final_standings:
+				if typeof(entry) == TYPE_DICTIONARY and int((entry as Dictionary).get("id", 0)) == NetPlay.winner_id:
+					detail = "%s reached the %d-line goal first." % [
+						str((entry as Dictionary).get("name", "A player")).left(18), target]
+	elif kind == "ended":
+		title_text = "MATCH ENDED"
+		title_color = Ui.BAD
+	box.add_child(Ui.title(title_text, 40, title_color))
+	if not detail.is_empty():
+		var dl := Ui.wrapped(detail, 16, Ui.ACCENT)
+		dl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		dl.custom_minimum_size = Vector2(560, 0)
+		box.add_child(dl)
+	if kind == "waiting":
+		var mine := Ui.label("%d lines · %s points · %s" % [lines, _num(score), _clock(elapsed)], 15, Ui.TEXT)
+		mine.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(mine)
+
+	var standings: Array = NetPlay.final_standings if (final and not NetPlay.final_standings.is_empty()) else _lan_live_standings()
+	if not standings.is_empty():
+		var head := Ui.section("STANDINGS", 14)
+		head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(head)
+		_add_standings(box, standings, NetPlay.local_id())
+
+	box.add_child(Ui.spacer(4))
+	var actions := Ui.hbox(10)
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(actions)
+	if kind == "final" and NetPlay.is_host and NetPlay.session_active:
+		var lobby := Ui.button("BACK TO LOBBY", 18, true, 240)
+		lobby.custom_minimum_size = Vector2(240, 46)
+		lobby.pressed.connect(_lan_back_to_lobby)
+		actions.add_child(lobby)
+		_clear_overlay_button_focus(actions)
+	else:
+		if kind == "final":
+			var wait := Ui.label("Waiting for the host…", 14, Ui.MUTED)
+			wait.custom_minimum_size = Vector2(0, 46)
+			wait.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			actions.add_child(wait)
+		var menu := Ui.button("LEAVE MATCH" if kind != "ended" else "MAIN MENU", 18, kind == "ended", 220)
+		menu.custom_minimum_size = Vector2(220, 46)
+		menu.pressed.connect(_leave_multiplayer)
+		actions.add_child(menu)
+
+
+func _clear_overlay_button_focus(actions: HBoxContainer) -> void:
+	for child in actions.get_children():
+		if child is Button:
+			(child as Button).grab_focus()
+			return
+
+
+func _lan_back_to_lobby() -> void:
+	_clear_overlay()
+	if NetPlay.is_host and NetPlay.session_active:
+		NetPlay.return_to_lobby()
+	else:
+		_go_scene("res://scenes/multiplayer.tscn")
+
+
+func _leave_multiplayer() -> void:
+	_lan_ended = true
+	if _lan:
+		NetPlay.leave()
+	if _party:
+		PartyManager.clear()
+	_clear_overlay()
+	_go_scene("res://scenes/main_menu.tscn")
+
+
+func _on_net_match_ended() -> void:
+	if not _lan or _lan_ended:
+		return
+	_lan_ended = true
+	if state == "playing":
+		state = "won" if NetPlay.local_won else "over"
+		_release_touch()
+		if not NetPlay.local_won:
+			Audio.play("gameover")
+	_lan_overlay_kind = "final"
+	_show_lan_overlay()
+	_update_lan_panel()
+
+
+func _on_net_session_ended(reason: String) -> void:
+	if not _lan or _lan_ended:
+		return
+	_lan_ended = true
+	if state == "playing":
+		state = "over"
+		_release_touch()
+		Audio.play("gameover")
+	_lan_overlay_kind = "ended"
+	_lan_overlay_message = reason
+	_show_lan_overlay()
+
+
+func _on_net_returned_to_lobby() -> void:
+	if not _lan:
+		return
+	# Mark the session handled before leaving so _exit_tree does not tear down
+	# the lobby the players are returning to.
+	_lan_ended = true
+	_clear_overlay()
+	_go_scene("res://scenes/multiplayer.tscn")
+
+
 # --------------------------------------------------------------- milestones
 
 func _show_next_toast() -> void:
@@ -1809,20 +2605,24 @@ func _show_next_toast() -> void:
 	wrapper.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toast_layer.add_child(wrapper)
 
+	var is_powerup := str(entry.get("kind", "")) == "powerup"
+	var accent: Color = entry.get("color", Ui.PURPLE) if is_powerup else Ui.PURPLE
 	var panel := Ui.panel(Color("1a1533"), 14, 18)
-	panel.add_theme_stylebox_override("panel", Ui.style(Color("241a44"), 14, Ui.PURPLE, 2, 18))
+	panel.add_theme_stylebox_override("panel", Ui.style(
+		Color("2a1c16") if is_powerup else Color("241a44"), 14, accent, 2, 18))
 	panel.custom_minimum_size = Vector2(560, 0)
 	wrapper.add_child(panel)
 	var box := Ui.vbox(4)
 	panel.add_child(box)
 
-	var header := Ui.label("HISTORICAL MILESTONE!", 14, Ui.GOLD)
+	var header := Ui.label("POWER-UP!" if is_powerup else "HISTORICAL MILESTONE!", 14,
+		accent.lightened(0.15) if is_powerup else Ui.GOLD)
 	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(header)
 	var title := Ui.label(str(entry["title"]), 26, Ui.TEXT)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	var text := Ui.label(str(entry["text"]), 16, Ui.ACCENT)
+	var text := Ui.label(str(entry["text"]), 16, accent.lightened(0.2))
 	text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(text)
 	var fact := Ui.label(str(entry["fact"]), 13, Ui.MUTED)
@@ -1831,10 +2631,11 @@ func _show_next_toast() -> void:
 	box.add_child(fact)
 
 	panel.modulate.a = 0.0
-	Audio.play("milestone")
+	if not is_powerup:
+		Audio.play("milestone")
 	var tween := create_tween()
 	tween.tween_property(panel, "modulate:a", 1.0, 0.25)
-	tween.tween_interval(3.4)
+	tween.tween_interval(2.6 if is_powerup else 3.4)
 	tween.tween_property(panel, "modulate:a", 0.0, 0.45)
 	tween.tween_callback(func() -> void:
 		wrapper.queue_free()

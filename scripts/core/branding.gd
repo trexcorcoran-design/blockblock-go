@@ -15,8 +15,8 @@ const NAME := "blockblockgo"
 const SUBTITLE := "FALLING-BLOCK ARCADE"
 const FULL_NAME := "blockblockgo"
 const TAGLINE := "STACK · SURVIVE · GO"
-const VERSION := "1.2.6"
-const VERSION_TAG := "v1.2.6"
+const VERSION := "1.3.0"
+const VERSION_TAG := "v1.3.0"
 
 ## Update source: the public GitHub repository whose Releases page publishes
 ## blockblockgo updates. The update checker reads /releases/latest from here.
@@ -38,7 +38,7 @@ const LEGACY_SAVE_PATH := "user://tetris_champions_save.json"
 const DISCLAIMER := "Independently developed. Not affiliated with or endorsed by The Tetris Company."
 
 ## Every playable mode, in menu order.
-const MODES: Array[String] = ["champions", "classic", "impossible"]
+const MODES: Array[String] = ["champions", "classic", "impossible", "powerup"]
 
 ## Lines needed to win a run. Reaching the goal ends the run with a victory
 ## screen where the player records a name on the local leaderboard.
@@ -46,6 +46,7 @@ const WIN_LINES := {
 	"champions": 150,
 	"classic": 150,
 	"impossible": 50,
+	"powerup": 100,
 }
 
 
@@ -68,6 +69,8 @@ static func mode_name(mode: String) -> String:
 			return "Classic Edition"
 		"impossible":
 			return "Impossible Edition"
+		"powerup":
+			return "Power-Up Edition"
 	return mode.capitalize()
 
 
@@ -80,9 +83,25 @@ static func mode_short(mode: String) -> String:
 			return "CLASSIC"
 		"impossible":
 			return "IMPOSSIBLE"
+		"powerup":
+			return "POWER-UP"
 	return mode.to_upper()
 
 
 ## Lines required to win the given mode. Zero means the mode has no goal.
 static func win_lines(mode: String) -> int:
 	return int(WIN_LINES.get(mode, 0))
+
+
+## Accent colour that identifies a mode on tabs, cards and records.
+static func mode_color(mode: String) -> Color:
+	match mode:
+		"classic":
+			return Color("fbbf24")
+		"impossible":
+			return Color("f87171")
+		"powerup":
+			return Color("fb923c")
+		"champions":
+			return Color("38bdf8")
+	return Color("94a3b8")

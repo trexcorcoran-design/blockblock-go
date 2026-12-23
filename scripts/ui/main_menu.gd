@@ -74,30 +74,60 @@ func _build_content() -> void:
 	buttons.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	center.add_child(buttons)
 
-	var champions_btn := Ui.button("CHAMPIONS EDITION", 26, true, 420)
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 10)
+	top_row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	buttons.add_child(top_row)
+
+	var champions_btn := Ui.button("CHAMPIONS EDITION", 26, true, 380)
 	champions_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	champions_btn.pressed.connect(_start.bind("champions"))
-	buttons.add_child(champions_btn)
+	top_row.add_child(champions_btn)
+
+	var multiplayer := Ui.button("MULTIPLAYER", 24, false, 280)
+	multiplayer.custom_minimum_size = Vector2(280, 52)
+	multiplayer.add_theme_color_override("font_color", Ui.GOLD)
+	multiplayer.add_theme_color_override("font_hover_color", Ui.GOLD)
+	multiplayer.add_theme_color_override("font_pressed_color", Ui.GOLD)
+	multiplayer.add_theme_color_override("font_focus_color", Ui.GOLD)
+	multiplayer.add_theme_stylebox_override("normal", Ui.style(Color("2a2410"), 10, Color(Ui.GOLD, 0.6), 1, 12))
+	multiplayer.add_theme_stylebox_override("hover", Ui.style(Color("3a2f12"), 10, Ui.GOLD, 1, 12))
+	multiplayer.add_theme_stylebox_override("pressed", Ui.style(Color("1c1808"), 10, Ui.GOLD, 1, 12))
+	multiplayer.add_theme_stylebox_override("focus", Ui.style(Color("2a2410"), 10, Color(1, 1, 1, 0.85), 2, 12))
+	multiplayer.pressed.connect(_scene.bind("res://scenes/multiplayer.tscn"))
+	top_row.add_child(multiplayer)
 
 	var mode_row := HBoxContainer.new()
 	mode_row.add_theme_constant_override("separation", 10)
 	mode_row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	center.add_child(mode_row)
 
-	var classic := Ui.button("CLASSIC EDITION", 22, false, 260)
-	classic.custom_minimum_size = Vector2(260, 52)
+	var classic := Ui.button("CLASSIC EDITION", 20, false, 240)
+	classic.custom_minimum_size = Vector2(240, 52)
 	classic.pressed.connect(_start.bind("classic"))
 	mode_row.add_child(classic)
 
-	var impossible := Ui.button("IMPOSSIBLE EDITION", 22, false, 260)
-	impossible.custom_minimum_size = Vector2(260, 52)
+	var powerup := Ui.button("POWER-UP EDITION", 20, false, 240)
+	powerup.custom_minimum_size = Vector2(240, 52)
+	powerup.add_theme_color_override("font_color", Ui.ORANGE)
+	powerup.add_theme_color_override("font_hover_color", Ui.ORANGE)
+	powerup.pressed.connect(_start.bind("powerup"))
+	mode_row.add_child(powerup)
+
+	var impossible := Ui.button("IMPOSSIBLE EDITION", 20, false, 240)
+	impossible.custom_minimum_size = Vector2(240, 52)
 	impossible.add_theme_color_override("font_color", Ui.BAD)
 	impossible.add_theme_color_override("font_hover_color", Ui.BAD)
 	impossible.pressed.connect(_start.bind("impossible"))
 	mode_row.add_child(impossible)
 
-	var hint := Ui.label("Impossible Edition: 50-line goal · rising garbage every 10s · 0.12s lock delay", 12, Ui.MUTED)
+	var hint := Ui.label(
+		"Power-Up: 100-line goal, a new power-up every line clear · Impossible: 50 lines, rising garbage · "
+		+ "Multiplayer: 2–4 players, no garbage attacks", 12, Ui.MUTED)
 	hint.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.custom_minimum_size = Vector2(980, 0)
 	center.add_child(hint)
 
 	center.add_child(Ui.spacer(10))

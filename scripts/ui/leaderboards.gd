@@ -4,9 +4,9 @@ extends Screen
 ## bests and all-time records.
 ##
 ## Everything here is local. There is no online submission from this screen and
-## nothing is uploaded; each mode has its own tab (Champions, Classic and
-## Impossible); each finished run lands on its tab once its name is chosen on
-## the finish screen. There is no name setter on this screen.
+## nothing is uploaded; each mode has its own tab (Champions, Classic,
+## Impossible and Power-Up); each finished run lands on its tab once its name
+## is chosen on the finish screen. There is no name setter on this screen.
 
 var _tab := "champions"
 

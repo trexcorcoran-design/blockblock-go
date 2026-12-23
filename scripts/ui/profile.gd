@@ -161,12 +161,7 @@ func _build_records(parent: Container) -> void:
 
 	for mode in Branding.MODES:
 		var best := SaveManager.personal_best(mode)
-		var color := Ui.ACCENT
-		if mode == "classic":
-			color = Ui.GOLD
-		elif mode == "impossible":
-			color = Ui.BAD
-		box.add_child(Ui.label(Branding.mode_name(mode).to_upper(), 12, color))
+		box.add_child(Ui.label(Branding.mode_name(mode).to_upper(), 12, Branding.mode_color(mode)))
 		Ui.stat_row(box, "Best score", Ui.fmt(int(best.get("score", 0))), Ui.GOLD)
 		Ui.stat_row(box, "Best level", str(int(best.get("level", 0))))
 		Ui.stat_row(box, "Best lines", str(int(best.get("lines", 0))))

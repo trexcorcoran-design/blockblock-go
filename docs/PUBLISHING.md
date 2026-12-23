@@ -101,6 +101,17 @@ APK to Android's installer. On first use Android may still ask the player to
 allow "install unknown apps" for blockblockgo — that switch is controlled by
 the phone's settings and cannot be bypassed by the game.
 
+The same preset enables `INTERNET`, `ACCESS_NETWORK_STATE` and
+`ACCESS_WIFI_STATE` and declares `android.permission.ACCESS_LOCAL_NETWORK`
+(alongside `REQUEST_INSTALL_PACKAGES` in `permissions/custom_permissions`).
+LAN multiplayer opens an ENet UDP socket (`47800`) and a UDP discovery beacon
+(`47801`) on the local network; nothing is sent to the internet. Apps targeting
+Android 16 (API 36) or lower already get local-network access through
+`INTERNET`; declaring `ACCESS_LOCAL_NETWORK` now means the game is ready when
+Android 17 (API 37+) starts requiring that runtime permission — the system
+will then ask the player to allow local-network access. Android 13+ may also
+show a "nearby devices" prompt on some devices for local-network traffic.
+
 ## 3. Build a release
 
 ```powershell
@@ -118,8 +129,8 @@ The script builds release exports, produces these assets with the exact names
 the in-game updater expects, and writes `SHA256SUMS.txt`:
 
 ```text
-blockblockgo-1.2.6-windows.zip
-blockblockgo-1.2.6-android.apk
+blockblockgo-1.3.0-windows.zip
+blockblockgo-1.3.0-android.apk
 SHA256SUMS.txt
 ```
 
@@ -142,21 +153,21 @@ With GitHub CLI signed in (`gh auth login`):
 
 ```powershell
 git push -u origin main
-git push origin v1.2.6
-gh release create v1.2.6 build\release\* --title "blockblockgo v1.2.6" --notes-file RELEASE_NOTES.md
+git push origin v1.3.0
+gh release create v1.3.0 build\release\* --title "blockblockgo v1.3.0" --notes-file RELEASE_NOTES.md
 ```
 
 Without GitHub CLI, push from a terminal or GitHub Desktop, then use the
 website:
 
-1. Push the `main` branch and the `v1.2.6` tag.
+1. Push the `main` branch and the `v1.3.0` tag.
 2. Open <https://github.com/trexcorcoran-design/blockblock-go/releases/new>.
-3. Pick the existing `v1.2.6` tag, set the title to `blockblockgo v1.2.6` and
+3. Pick the existing `v1.3.0` tag, set the title to `blockblockgo v1.3.0` and
    paste `RELEASE_NOTES.md` into the description.
-4. Attach `blockblockgo-1.2.6-windows.zip`, `blockblockgo-1.2.6-android.apk` and
+4. Attach `blockblockgo-1.3.0-windows.zip`, `blockblockgo-1.3.0-android.apk` and
    `SHA256SUMS.txt` from `build\release\`, then click **Publish release**.
 
-- Use a plain semantic version tag (`v1.2.6`), following the versioning rule
+- Use a plain semantic version tag (`v1.3.0`), following the versioning rule
   above.
 - Do not mark the release as a pre-release if it should be offered as an
   update; the checker reads `/releases/latest`.
@@ -199,6 +210,25 @@ index.apple-touch-icon.png  index.png  index.audio.worklet.js
 index.audio.position.worklet.js  version.txt
 ```
 
+`index.html` is generated from the custom shell `tools/web_shell.html` (set by
+`html/custom_html_shell` in the Web preset). The shell starts from Godot's
+default web page and adds a small script that pins the canvas to the **visual
+viewport** (`window.visualViewport`): it makes `window.innerWidth` /
+`window.innerHeight` report the visible area between mobile browser toolbars
+and positions the canvas at that area's top-left corner, then dispatches a
+`resize` event when the visible area changes. Godot's own
+`GodotDisplayScreen.updateSize()` reads those values, resizes the canvas and
+its drawing buffer, and maps pointer input through
+`canvas.getBoundingClientRect()`, so touches stay aligned. This keeps the top
+bar, pause button and side panels visible on iOS Safari and Chrome on phones
+(including landscape iPhones where the browser bars used to cover them). The
+`tools/*` folder is excluded from every export preset, so the shell template is
+not shipped inside the PCK.
+
+After a web export, test in a desktop browser and in Chrome mobile emulation
+(landscape with a simulated visual viewport smaller than the layout viewport)
+before publishing to `gh-pages`.
+
 ### Publishing to Pages
 
 Publish the contents of `build\web\` as the root of an orphan `gh-pages` branch.
@@ -212,7 +242,7 @@ git checkout --orphan gh-pages
 git rm -rf .
 Copy-Item ..\tetris--champions-edition\build\web\* . -Recurse -Force
 git add -A
-git commit -m "blockblockgo web v1.2.6"
+git commit -m "blockblockgo web v1.3.0"
 git push origin gh-pages
 Pop-Location
 git worktree remove $pages --force
@@ -234,10 +264,17 @@ redeploy automatically. Verify the live version with
 - **Controls**: Auto-detect asks the browser (`navigator.maxTouchPoints`,
   `ontouchstart`, coarse pointer) whether the device has a touchscreen, so
   phones/tablets get the on-screen layer and mouse/keyboard desktops do not.
+  Buttons are thumb-sized and the pause button sits just below the top bar on
+  the right; the canvas is pinned to the visual viewport so browser toolbars
+  never cover the top bar or pause.
+- **Multiplayer**: the browser build gets **Pass & Play** only. `NetPlay`
+  reports LAN as unavailable on web because browsers cannot open raw ENet/UDP
+  sockets, and an HTTPS GitHub Pages site could not reach `http://192.168.x.x`
+  hosts anyway. The LAN tab is hidden there and the lobby explains why.
 - **Bare-bones music**: the Web preset packs only the four fixed place tracks
-  (Home = Midnight Drive, Champions = Turbo Stack, Classic = Bit Runner,
-  Impossible = Meltdown — the other eight OGG files are in the preset's
-  `exclude_filter`). In the browser `Audio` runs in lite mode: one fixed track
+  (Home = Midnight Drive, Champions = Turbo Stack — also used by Power-Up
+  Edition — Classic = Bit Runner, Impossible = Meltdown; the other eight OGG
+  files are in the preset's `exclude_filter`). In the browser `Audio` runs in lite mode: one fixed track
   per place, no track picker or preview buttons in Settings, and saved track
   choices are ignored there. Windows and Android keep the full picker.
 - **Updates**: the updater still reads GitHub's `/releases/latest`, but the web
@@ -304,11 +341,11 @@ The packaged exe accepts two local test arguments after `--`:
 
 ```powershell
 # Offer a local zip as the "available update" (the dialog still waits for UPDATE NOW)
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.6-windows.zip
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.3.0-windows.zip
 
 # Also press UPDATE NOW automatically, then watch the game close, replace
 # itself with the zip's exe and reopen.
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.2.6-windows.zip --update-test-auto
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.3.0-windows.zip --update-test-auto
 ```
 
 Use a copy of the exe in a scratch folder for this, never the copy you care

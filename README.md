@@ -1,10 +1,11 @@
 # blockblockgo
 
 An independently developed falling-block arcade game built with **Godot 4 (GDScript)**.
-It contains three distinct ways to play, plus a shared menu, save, statistics and
-local leaderboard layer. It ships as a Windows download, an Android APK, and a
-**browser version** you can play without installing anything (including on
-iPhone and iPad): <https://trexcorcoran-design.github.io/blockblock-go/>.
+It contains four distinct solo editions plus 2–4 player multiplayer, a shared
+menu, save, statistics and local leaderboard layer. It ships as a Windows
+download, an Android APK, and a **browser version** you can play without
+installing anything (including on iPhone and iPad):
+<https://trexcorcoran-design.github.io/blockblock-go/>.
 
 - **Champions Edition** — an endless modern competitive game with SRS wall
   kicks, a 7-bag randomiser, hold, a deep next queue, ghost piece, lock delay,
@@ -18,10 +19,72 @@ iPhone and iPad): <https://trexcorcoran-design.github.io/blockblock-go/>.
   period) a garbage row with one or two holes rises from the bottom. There is
   no gentle soft drop here: pressing Down (or S) snaps the piece straight to
   the floor like a hard drop. Win goal: 50 lines — short, but brutal.
+- **Power-Up Edition** — modern Champions rules with a 100-line win goal and a
+  twist: every line clear grants the next power-up in a rotating cycle, and
+  each power-up grows stronger the more lines you have cleared (see
+  [Power-Up Edition](#power-up-edition)).
 
-Neither mode reproduces a specific commercial release. Classic Edition is
+None of the modes reproduces a specific commercial release. Classic Edition is
 inspired by the early years of the genre; the historical notes in the game are
 educational content, kept separate from the rules.
+
+## Multiplayer (2–4 players)
+
+Two ways to play with friends, picked from **MULTIPLAYER** on the main menu:
+
+- **Pass & Play** — one device, players take turns in a race to 40 lines.
+  Available on every build, including the browser version. Before each turn a
+  handoff card names the player who is up next; everyone plays the same shared
+  piece sequence so the comparison is fair. When the last player finishes, the
+  ranked standings appear with **REMATCH** and **LEAVE PARTY**.
+- **LAN — same Wi-Fi** — Windows and Android builds on the same network. One
+  player hosts (the lobby lists the address to type on the other devices and
+  can be discovered automatically over UDP broadcast); the others join with
+  that address or pick the host from the discovered list. The host owns the
+  roster (2–4 players), chooses the mode and starts the match. Live progress
+  (lines, score, elapsed time) is relayed during the race, and the final
+  standings show who reached 40 lines first, then the remaining places.
+
+Both multiplayer modes are pure races: **there are no garbage attacks** — a
+line clear only helps the player who made it. Two modes are offered:
+
+- **Versus** — modern Champions rules, first to 40 lines wins.
+- **Power-Up** — modern Champions rules plus the Power-Up Edition power-ups,
+  first to 40 lines wins. (It uses the Champions soundtrack, like all
+  Power-Up play.)
+
+Multiplayer runs never touch your local leaderboards, lifetime statistics or
+milestones, and never ask for a player name. In the browser version only Pass &
+Play is offered: browsers cannot open the LAN sockets (and HTTPS pages cannot
+reach plain `http://192.168.x.x` hosts). LAN play uses ENet over UDP with a
+broadcast discovery beacon on ports `47800` (game) and `47801` (discovery); no
+online accounts, servers or internet connection are involved. If discovery does
+not work on your network (some routers block broadcast), type the host address
+shown in the host's lobby.
+
+## Power-Up Edition
+
+Power-Up Edition uses the modern Champions rules (hold, ghost, 7-bag, SRS
+kicks, lock delay, T-spins, combos, back-to-back) with a 100-line win goal and
+one extra system: **every line clear grants a power-up**. The power-ups rotate
+in a fixed order, and their strength scales with the total number of lines you
+have cleared and with the size of the clear (a double is slightly stronger
+than a single, a quad stronger still):
+
+1. **Slow Motion** — gravity is slowed for a while (down to about 0.28× at
+   high tiers, for longer as the tier rises).
+2. **Score Surge** — line-clear points are multiplied by `1 + tier` for a
+   limited time (hard-drop and soft-drop points are unaffected).
+3. **Laser Sweep** — immediately clears the lowest occupied rows of the stack
+   and counts them as cleared lines (at least one row, up to five at high
+   tiers).
+4. **Top-Out Shield** — stores a charge (up to 3). The next top-out consumes a
+   charge instead of ending the run, clears the lowest occupied rows (up to
+   ten at high tiers) and lets play continue.
+
+The HUD shows the next power-up in the cycle and every active effect. Cleared
+lines, lasers and shield rescues all count toward your lines, level and score,
+and Power-Up runs are recorded on their own **POWER-UP** leaderboard tab.
 
 ## Winning runs and the local leaderboard
 
@@ -35,8 +98,10 @@ screen asks who goes on the local leaderboard: pick one of the saved names
 (up to 8 are kept; a single click records the run under that name) or type a
 new name and press **SAVE SCORE** / **SAVE WIN**. When all 8 slots are full, a
 new name replaces the oldest one. The leaderboard screen has separate local
-tabs for Champions, Classic and Impossible — everything is local, nothing is
-uploaded. There is no name box, SAVE button or clickable name chip on the
+tabs for Champions, Classic, Impossible and Power-Up — everything is local,
+nothing is uploaded. Multiplayer runs (Pass & Play and LAN) are races between
+the players at the table and are never recorded on the leaderboards, lifetime
+statistics or milestones. There is no name box, SAVE button or clickable name chip on the
 leaderboard screen: saved names are shown there (and on Profile) as read-only
 information, and names are only chosen on the finish screen. **Settings →
 Leaderboard → CLEAR LEADERBOARD** wipes every local score and personal best
@@ -76,7 +141,12 @@ piece. In the browser the save file lives in the browser's
 own storage (IndexedDB) for that site — it is not shared with the Windows or
 Android builds, and clearing the browser's site data clears it. Touch devices
 (phones, tablets, and touch-enabled laptops) get the on-screen controls
-automatically; the settings hint reports what Auto-detect sees.
+automatically; the settings hint reports what Auto-detect sees. The web build
+uses a custom page shell (`tools/web_shell.html`) that pins the canvas to the
+**visual viewport** — the area actually visible between the browser's toolbars —
+so on phones (most visibly iOS Safari in landscape) the top bar, the pause
+button and the on-screen controls are no longer hidden behind the browser
+chrome, and the layout re-fits when the toolbars slide away.
 
 ## Controls (defaults, all rebindable)
 
@@ -84,10 +154,10 @@ automatically; the settings hint reports what Auto-detect sees.
 | --- | --- | --- |
 | Move left / right | A / D or ← / → | D-pad, left stick |
 | Soft drop | S or ↓ (Champions; Down snaps in Impossible) | D-pad down, left stick |
-| Hard drop | Space (Champions / Impossible); Down or S in Impossible | A |
+| Hard drop | Space (Champions / Power-Up / Impossible); Down or S in Impossible | A |
 | Rotate CW | ↑, W or X | B |
 | Rotate CCW | Z or Ctrl | X |
-| Hold | C or Shift (Champions / Impossible) | Y |
+| Hold | C or Shift (Champions / Power-Up / Impossible) | Y |
 | Pause | Esc or P | Start |
 
 Soft drop is predictable: pressing it caps the accumulated gravity time at the
@@ -103,8 +173,10 @@ On-screen controls default to **Auto-detect**: on phones and tablets (including
 in a mobile browser, where the game asks the browser whether the device has
 touch input) an on-screen control layer appears automatically, and on desktops
 with a mouse and no touchscreen it stays hidden. The layer has left/right, soft drop, rotate, and —
-whenever modern rules apply (Champions and Impossible) — hold and hard drop,
-plus a pause button. Every button is large enough to hold, multi-touch works
+whenever modern rules apply (Champions, Power-Up and Impossible) — hold and hard drop,
+plus a pause button. Buttons are thumb-sized (at least 72 px on the shortest
+phone screens and larger on tablets), the pause button sits on the right just
+below the top bar so it stays reachable with a thumb, multi-touch works
 (move while rotating), and the layout follows portrait or landscape. The same
 buttons respond to mouse clicks and drags, so the Android layout can be tested
 on a desktop: Settings → Controls → On-screen controls → Always on (Auto-detect
@@ -125,7 +197,8 @@ in Settings → Audio, with a ▶ preview button beside every picker:
   synthwave lounge, the default), *Neon Dusk* (104 BPM swung electro-funk with
   electric-piano comping) and *Midnight Drive* (108 BPM 6/8 night-cruise ballad
   with strings and a glassy lead).
-- **Champions Edition** — pumped-up arcade: *Afterglow Overdrive* (132 BPM, the
+- **Champions Edition** (and Power-Up Edition, which shares its music):
+  pumped-up arcade: *Afterglow Overdrive* (132 BPM, the
   menu theme remixed, default), *Turbo Stack* (140 BPM heroic synth-brass
   anthem with galloping bass) and *Hyper Current* (144 BPM chiptune-pulse lead
   over broken synth-funk).
@@ -146,9 +219,10 @@ to the default track for every place.
 
 **Browser version (bare-bones music):** the web build keeps one fixed track for
 each place and has no track picker or preview buttons — Home menu plays
-*Midnight Drive*, Champions plays *Turbo Stack*, Classic plays *Bit Runner* and
-Impossible plays *Meltdown*. Only those four tracks are packed into the web
-build, so it loads faster; Windows and Android keep the full picker above.
+*Midnight Drive*, Champions (and Power-Up) plays *Turbo Stack*, Classic plays
+*Bit Runner* and Impossible plays *Meltdown*. Only those four tracks are packed
+into the web build, so it loads faster; Windows and Android keep the full
+picker above.
 
 If the game is silent, **Settings → Audio** has an **Output device** picker
 (*System default*, or a specific endpoint such as speakers or headphones) and a
@@ -168,12 +242,14 @@ python tools/make_music.py
 ## Project layout
 
 ```text
-scenes/                 One scene per screen (menu, game, stats, ...)
+scenes/                 One scene per screen (menu, multiplayer, game, stats, ...)
 scripts/core/           Pure gameplay + identity: tetrominoes, board, scoring,
-                        milestones, ruleset, branding
-scripts/autoload/       Persistent save data and audio (SFX + music routing)
+                        milestones, ruleset, power-ups, match rules, branding
+scripts/autoload/       Persistent save data, audio, Pass & Play party state
+                        and LAN (NetPlay) session state
 scripts/game/           Game screen, playfield renderer, preview widget
 scripts/ui/             Shared UI kit, screen base, logo mark and menu screens
+                        (including the multiplayer lobby)
 scripts/net/            Update checker and legacy online-leaderboard code
 assets/music/           Original OGG music loops (three per place: home, Champions, Classic, Impossible)
 assets/icon/            Launcher icons rendered by tools/make_icons.py
@@ -206,12 +282,20 @@ godot --headless --path . res://tests/scene_smoke.tscn
 ```
 
 - `logic_tests.gd` — piece geometry, kicks, line clears, both scoring systems,
-  milestones, ruleset text, score validation, branding/mode tables and legacy
-  save migration.
-- `scene_smoke.tscn` — boots every screen, drives real Champions, Classic and
-  Impossible runs, checks the soft-drop cap and lock-reset rules, the Impossible
-  Down-to-snap hard drop and garbage rise, the finish-screen name picker and
-  local leaderboard, per-mode music switching, touch and mouse controls,
+  milestones, ruleset text, Power-Up tier/effect formulas, match rules and
+  standings ordering, discovery packet round-trips, score validation,
+  branding/mode tables and legacy save migration.
+- `scene_smoke.tscn` — boots every screen, drives real Champions, Classic,
+  Impossible and Power-Up runs, checks the soft-drop cap and lock-reset rules,
+  the Impossible Down-to-snap hard drop and garbage rise, every power-up
+  (slow motion, score surge, laser sweep, top-out shield and its rescue),
+  the finish-screen name picker and local leaderboard, the Pass & Play party
+  flow (handoff, shared seed, per-turn results, final standings, rematch, and
+  that multiplayer runs never touch leaderboards/stats/milestones), the LAN
+  contract (roster, lobby state with host-chosen mode, 40-line race, finish
+  standings, no garbage fields, discovery packets and beacon parsing), the
+  multiplayer lobby, touch-button sizes and pause placement across phone and
+  tablet viewports, per-mode music switching, touch and mouse controls,
   save/record behaviour, the Settings clean-up (no single player-name field,
   auto-detect default for on-screen controls, confirmed CLEAR LEADERBOARD), the
   leaderboard/profile name-setter removal (no visible text field, SAVE button

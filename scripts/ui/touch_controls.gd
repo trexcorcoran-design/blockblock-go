@@ -20,8 +20,11 @@ extends Control
 
 signal pause_pressed
 
-const PAD := 14.0
+const PAD := 12.0
 const GAP := 10.0
+## The pause button sits below the 48 px top bar so it is never hidden behind
+## the browser chrome on phones (the canvas is fitted to the visual viewport).
+const PAUSE_TOP := 54.0
 ## Kept for reference; one-shot actions no longer rely on a hold timer.
 const HOLD_TIME := 0.08
 ## Mouse input shares the touch bookkeeping under a fixed pseudo-index.
@@ -107,12 +110,14 @@ func _build_layout() -> void:
 	_layout_size = size
 	_buttons.clear()
 	var s := size
-	var b := clampf(minf(s.x, s.y) * 0.125, 62.0, 118.0)
-	var wide_h := b * 0.66
-	var bottom := s.y - PAD - 6.0
+	# Thumb-sized buttons: about a fifth of the shorter side on phones, capped
+	# on tablets so they never swallow the playfield.
+	var b := clampf(minf(s.x * 0.09, s.y * 0.21), 72.0, 140.0)
+	var wide_h := b * 0.74
+	var bottom := s.y - PAD - 4.0
 
 	# Left cluster: move + soft drop.
-	var lx := PAD + 6.0
+	var lx := PAD + 4.0
 	var low_y := bottom - b
 	_buttons.append(_btn("move_left", Rect2(lx, low_y, b, b), "left"))
 	_buttons.append(_btn("move_right", Rect2(lx + b + GAP, low_y, b, b), "right"))
@@ -121,16 +126,16 @@ func _build_layout() -> void:
 		"hard" if mode == "impossible" else "soft"))
 
 	# Right cluster: rotate, plus hold/hard drop in Champions only.
-	var rx := s.x - PAD - 6.0 - b
+	var rx := s.x - PAD - 4.0 - b
 	_buttons.append(_btn("rotate_cw", Rect2(rx, low_y, b, b), "rotate"))
 	if mode != "classic":
 		_buttons.append(_btn("hold", Rect2(rx - b - GAP, low_y, b, b), "hold"))
 		_buttons.append(_btn("hard_drop",
 			Rect2(rx - b - GAP, low_y - wide_h - GAP, b * 2.0 + GAP, wide_h), "hard"))
 
-	# Pause, top-right, always reachable.
-	var pb := clampf(b * 0.52, 40.0, 56.0)
-	_buttons.append(_btn("pause", Rect2(s.x - PAD - pb, PAD, pb, pb), "pause"))
+	# Pause, top-right, just below the top bar so it is always reachable.
+	var pb := clampf(b * 0.72, 52.0, 76.0)
+	_buttons.append(_btn("pause", Rect2(s.x - PAD - 4.0 - pb, PAUSE_TOP, pb, pb), "pause"))
 	# Styleboxes are built once per layout instead of per button per repaint.
 	for entry in _buttons:
 		var rect: Rect2 = entry["rect"]
@@ -302,7 +307,7 @@ func _draw_button(rect: Rect2, glyph: String, down: bool, style: StyleBoxFlat) -
 		"rotate":
 			_rotate_icon(c, u, ink)
 		"hold":
-			_text(rect, "HOLD", 11 if rect.size.x < 90 else 13, ink)
+			_text(rect, "HOLD", int(clampf(rect.size.x * 0.16, 12.0, 20.0)), ink)
 		"pause":
 			draw_rect(Rect2(c.x - u * 0.55, c.y - u, u * 0.38, u * 2.0), ink)
 			draw_rect(Rect2(c.x + u * 0.17, c.y - u, u * 0.38, u * 2.0), ink)

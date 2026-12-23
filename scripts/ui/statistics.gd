@@ -66,14 +66,9 @@ func _build_content() -> void:
 		columns.add_child(panel)
 		var box := Ui.vbox(5)
 		panel.add_child(box)
-		var mode_color := Ui.ACCENT
-		if mode == "classic":
-			mode_color = Ui.GOLD
-		elif mode == "impossible":
-			mode_color = Ui.BAD
 		box.add_child(Ui.label(
 			Branding.mode_name(mode).to_upper(),
-			15, mode_color))
+			14, Branding.mode_color(mode)))
 		box.add_child(Ui.spacer(4))
 		var pb := SaveManager.personal_best(mode)
 		Ui.stat_row(box, "Best score", Ui.fmt(int(pb["score"])), Ui.GOLD)

@@ -27,6 +27,11 @@ func _ready() -> void:
 	await _test_audio_style()
 	await _test_lite_music()
 	await _test_touch_controls()
+	await _test_touch_layout_sizes()
+	await _test_powerup_game()
+	await _test_party_flow()
+	await _test_lan_contract()
+	await _test_multiplayer_lobby()
 	await _test_settings_and_clear_leaderboard()
 	await _test_updater()
 	_finish()
@@ -87,6 +92,7 @@ func _test_scenes_exist() -> void:
 		"res://scenes/settings.tscn",
 		"res://scenes/credits.tscn",
 		"res://scenes/milestones.tscn",
+		"res://scenes/multiplayer.tscn",
 	]:
 		_check(ResourceLoader.exists(path), "scene exists: " + path)
 
@@ -103,6 +109,7 @@ func _test_menu_screens() -> void:
 		"res://scenes/settings.tscn",
 		"res://scenes/credits.tscn",
 		"res://scenes/milestones.tscn",
+		"res://scenes/multiplayer.tscn",
 	]:
 		var scene: PackedScene = load(path)
 		_check(scene != null, "loads: " + path)
@@ -127,6 +134,19 @@ func _test_menu_screens() -> void:
 				if b is Button and str(b.text) == "IMPOSSIBLE":
 					found_impossible_tab = true
 			_check(found_impossible_tab, "leaderboard has an Impossible tab")
+			var found_powerup_tab := false
+			for b in node.get("_tab_bar").get_children():
+				if b is Button and str(b.text) == "POWER-UP":
+					found_powerup_tab = true
+			_check(found_powerup_tab, "leaderboard has a Power-Up tab")
+			node._select_tab("powerup")
+			await _frames(2)
+			var powerup_text := ""
+			for label in _all_labels(node.get("_list_box")):
+				powerup_text += label.text + "\n"
+			_check(powerup_text.contains("Power-Up Edition"), "leaderboard Power-Up tab shows the Power-Up board")
+			_check(node.get("_list_box") != null and node.get("_list_box").get_child_count() > 0,
+				"leaderboard Power-Up tab rebuilds the list")
 			var has_online_tab := false
 			for b in node.get("_tab_bar").get_children():
 				if b is Button and str(b.text) == "ONLINE":
@@ -200,6 +220,37 @@ func _test_menu_screens() -> void:
 					found_id = true
 			_check(found_id, "profile shows the permanent player id")
 			_check(SaveManager.player_id().length() >= 16, "player id is generated and stable")
+		if path.ends_with("statistics.tscn"):
+			# Seed one finished run per mode so the per-mode cards are built.
+			var stats_snapshot: Dictionary = SaveManager.data.duplicate(true)
+			for mode in Branding.MODES:
+				SaveManager.record_game({
+					"mode": mode, "score": 100, "level": 1, "lines": 1,
+					"duration": 5, "date": "2026-12-22", "won": false,
+				}, "Stats Tester")
+			node.queue_free()
+			await _frames(2)
+			var stats_node = load("res://scenes/statistics.tscn").instantiate()
+			add_child(stats_node)
+			await _frames(3)
+			var stats_text := ""
+			for label in _all_labels(stats_node):
+				stats_text += label.text + "\n"
+			_check(stats_text.contains("POWER-UP EDITION"), "statistics shows a Power-Up Edition card")
+			stats_node.queue_free()
+			await _frames(2)
+			SaveManager.data = stats_snapshot
+			SaveManager.save()
+			continue
+		if path.ends_with("credits.tscn"):
+			var credits_text := ""
+			for label in _all_labels(node):
+				credits_text += label.text + "\n"
+			_check(credits_text.contains("POWER-UP EDITION"), "credits describe the Power-Up Edition")
+			_check(credits_text.contains("MULTIPLAYER"), "credits describe multiplayer")
+		if path.ends_with("multiplayer.tscn"):
+			_check(node.get("content") != null and node.get("content").get_child_count() > 0,
+				"multiplayer lobby builds its content")
 		node.queue_free()
 		await _frames(2)
 
@@ -215,10 +266,23 @@ func _test_menu_screens() -> void:
 			found_logo = true
 	_check(found_logo, "main menu shows the blockblockgo wordmark")
 	var found_impossible := false
+	var found_powerup := false
+	var found_multiplayer := false
 	for b in menu.find_children("*", "Button", true, false):
 		if b is Button and str(b.text) == "IMPOSSIBLE EDITION":
 			found_impossible = true
+		if b is Button and str(b.text) == "POWER-UP EDITION":
+			found_powerup = true
+		if b is Button and str(b.text) == "MULTIPLAYER":
+			found_multiplayer = true
 	_check(found_impossible, "main menu has an Impossible Edition entry")
+	_check(found_powerup, "main menu has a Power-Up Edition entry")
+	_check(found_multiplayer, "main menu has a Multiplayer entry")
+	var menu_hint := ""
+	for label in _all_labels(menu):
+		if label.text.contains("Power-Up") and label.text.contains("Multiplayer"):
+			menu_hint = label.text
+	_check(not menu_hint.is_empty(), "main menu hint explains Power-Up and Multiplayer")
 	menu.queue_free()
 	await _frames(2)
 
@@ -238,6 +302,18 @@ func _all_labels(node: Node) -> Array[Label]:
 		out.append(node)
 	for child in node.get_children():
 		out.append_array(_all_labels(child))
+	return out
+
+
+## Every piece of overlay text: labels plus button captions.
+func _overlay_text(node: Node) -> String:
+	var out := ""
+	if node is Label:
+		out += (node as Label).text + "\n"
+	elif node is Button:
+		out += (node as Button).text + "\n"
+	for child in node.get_children():
+		out += _overlay_text(child)
 	return out
 
 
@@ -1208,6 +1284,546 @@ func _test_touch_controls() -> void:
 	Input.action_release("move_left")
 	Input.action_release("move_right")
 	Input.action_release("soft_drop")
+
+
+# ------------------------------------------------- touch layout sizes
+
+func _test_touch_layout_sizes() -> void:
+	print("\n[touch layout sizes]")
+	for size in [Vector2(844, 390), Vector2(844, 330), Vector2(667, 375), Vector2(568, 320),
+			Vector2(390, 844), Vector2(1280, 720), Vector2(1024, 768)]:
+		var touch := TouchControls.new()
+		touch.mode = "champions"
+		add_child(touch)
+		await _frames(1)
+		touch.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		touch.size = size
+		await _frames(1)
+		touch._build_layout()
+		var rects := {}
+		for b in touch.get("_buttons"):
+			rects[str(b["action"])] = b["rect"] as Rect2
+		var label := "%dx%d" % [int(size.x), int(size.y)]
+		_check(rects.size() == 7, "%s: all seven touch buttons are laid out" % label)
+		var inside := true
+		var min_side := 9999.0
+		for action in rects.keys():
+			var r: Rect2 = rects[action]
+			min_side = minf(min_side, minf(r.size.x, r.size.y))
+			if r.position.x < -0.01 or r.position.y < -0.01 \
+					or r.end.x > size.x + 0.01 or r.end.y > size.y + 0.01:
+				inside = false
+		_check(inside, "%s: every touch button stays on screen" % label)
+		_check(min_side >= 52.0, "%s: touch buttons are thumb-sized (at least 52 px)" % label)
+		var pause_rect: Rect2 = rects["pause"]
+		_check(pause_rect.position.y >= 48.0, "%s: pause sits below the top bar" % label)
+		_check(pause_rect.size.x >= 52.0 and pause_rect.size.y >= 52.0,
+			"%s: pause button is thumb-sized" % label)
+		var overlap := false
+		var keys := rects.keys()
+		for i in range(keys.size()):
+			for j in range(i + 1, keys.size()):
+				if (rects[keys[i]] as Rect2).intersects(rects[keys[j]] as Rect2):
+					overlap = true
+		_check(not overlap, "%s: touch buttons do not overlap" % label)
+		var move_rect: Rect2 = rects["move_left"]
+		_check(move_rect.size.x >= 72.0 and move_rect.size.y >= 72.0,
+			"%s: movement buttons are at least 72 px" % label)
+		touch.queue_free()
+		await _frames(1)
+
+
+# ------------------------------------------------------- power-up edition
+
+func _test_powerup_game() -> void:
+	print("\n[power-up edition]")
+	SaveManager.set_setting("touch_controls", "keyboard")
+	var snapshot: Dictionary = SaveManager.data.duplicate(true)
+	var game = await _spawn_game("powerup")
+	if not game is GameScreen:
+		_check(false, "powerup game scene loaded")
+		return
+	_check(game.mode == "powerup", "powerup mode selected")
+	_check(game._powerups() and game._modern() and not game._impossible(), "powerup uses the modern rules")
+	_check(game._goal() == 100, "powerup win goal is 100 lines")
+	_check(game._power_label != null, "powerup HUD panel is built")
+	_check(game._power_label != null and game._power_label.text.begins_with("Next clear: SLOW MOTION"),
+		"HUD shows the next power-up")
+	_check(game._best_label != null, "solo powerup run shows the personal best panel")
+	var top_text := ""
+	for label in _all_labels(game):
+		if label.text.begins_with("POWER-UP EDITION"):
+			top_text = label.text
+	_check(top_text.contains("clear lines for power-ups"), "top bar labels the Power-Up Edition")
+
+	# 1. SLOW MOTION: gravity is multiplied by the tier factor.
+	game.board.reset()
+	game.lines = 0
+	game.level = 1
+	game.score = 0
+	game._power_clears = 0
+	var base_interval: float = game._gravity_interval()
+	game._grant_powerup(1)
+	_check(game._power_slow_tier == 1 and game._power_slow_left > 0.0, "first clear grants SLOW MOTION")
+	_check(game._power_hud_text().contains("SLOW x0.62"), "HUD shows the active slow effect")
+	_check(absf(game._gravity_interval() - base_interval * 0.62) < 0.0001,
+		"slow motion scales gravity by the tier factor")
+	game._power_slow_left = 0.0
+	game._power_slow_tier = 0
+
+	# 2. SCORE SURGE: line-clear points are multiplied.
+	game._grant_powerup(1)
+	_check(game._power_score_tier == 1 and game._power_score_left > 0.0, "second clear grants SCORE SURGE")
+	_check(game._power_hud_text().contains("SURGE x2"), "HUD shows the active score surge")
+	game._power_score_left = 0.0
+	game._power_score_tier = 0
+
+	# 3. LASER SWEEP: removes the lowest occupied rows and counts them as lines.
+	game.board.reset()
+	game.lines = 0
+	game.level = 1
+	game.score = 0
+	for x in range(10):
+		game.board.cells[19][x] = 2
+	game.board.cells[18][0] = 3
+	game._grant_powerup(1)
+	_check(game.lines == 1, "laser sweep counts the swept row as a cleared line")
+	_check(game.score == 100, "laser sweep scores the swept row")
+	_check(game.board.cells[19][0] == 3 and game.board.cells[18][0] == -1,
+		"laser sweep drops the stack above the swept row")
+	_check(game._power_hud_text().contains("Next clear: TOP-OUT SHIELD"),
+		"HUD announces the next power-up after a laser sweep")
+
+	# 4. TOP-OUT SHIELD: stores a charge and absorbs the next top-out.
+	game._grant_powerup(1)
+	_check(game._power_shield_charges == 1 and game._power_shield_tier == 1,
+		"fourth clear grants TOP-OUT SHIELD")
+	_check(game._power_hud_text().contains("SHIELD x1"), "HUD shows the stored shield charge")
+	game.board.reset()
+	game.lines = 0
+	game.level = 1
+	game.score = 0
+	for y in [19, 18, 17, 16]:
+		game.board.cells[y][0] = 2
+	game._game_over()
+	_check(game.state == "playing", "shield absorbs a top-out and play continues")
+	_check(game._power_shield_charges == 0, "absorbing a top-out consumes the shield charge")
+	_check(game.lines == 4, "shield clears the bottom rows when it absorbs a top-out")
+	_check(game.board.cells[19][0] == -1 and game.board.cells[16][0] == -1,
+		"shield removes the lowest occupied rows")
+	# Without a charge the next top-out ends the run as usual.
+	game._game_over()
+	await _frames(2)
+	_check(game.state == "over", "without a shield charge a top-out ends the run")
+	_check(game._overlay.visible and game._win_name_field != null,
+		"powerup game over offers the local leaderboard name picker")
+	game.queue_free()
+	await _frames(2)
+
+	# Reaching the 100-line goal wins the run and records on the Power-Up board.
+	var game2 = await _spawn_game("powerup")
+	if not game2 is GameScreen:
+		_check(false, "second powerup game loaded")
+		return
+	game2.board.reset()
+	game2._clearing = 0.0
+	game2._power_slow_left = 0.0
+	game2._power_score_left = 0.0
+	game2._power_shield_charges = 0
+	game2.lines = 99
+	game2.level = 10
+	game2.score = 5000
+	for x in range(10):
+		if x < 3 or x > 6:
+			game2.board.cells[19][x] = 2
+	game2._spawn_piece("I")
+	game2._hard_drop()
+	await _frames(2)
+	_check(game2.state == "won", "clearing the 100th line wins the Power-Up run")
+	_check(game2._overlay.visible and game2._win_name_field != null, "powerup victory overlay asks for a name")
+	var win_text := ""
+	for label in _all_labels(game2._overlay):
+		win_text += label.text + "\n"
+	_check(win_text.contains("RUN COMPLETE!") and win_text.contains("Power-Up Edition — 100 line goal reached"),
+		"powerup victory overlay names the mode and goal")
+	var lb_before := SaveManager.leaderboard_for("powerup").size()
+	game2._record_finish("Power Tester")
+	await _frames(1)
+	_check(game2._win_recorded, "powerup win is recorded under the chosen name")
+	var lb := SaveManager.leaderboard_for("powerup")
+	_check(lb.size() == lb_before + 1, "powerup win is appended to the Power-Up leaderboard")
+	var found := false
+	for e in lb:
+		if str(e.get("name", "")) == "Power Tester" and bool(e.get("won", false)):
+			found = true
+	_check(found, "powerup leaderboard entry carries the chosen name and win flag")
+	_check(int(SaveManager.personal_best("powerup").get("score", 0)) >= game2.score,
+		"powerup personal best follows the win")
+	game2.queue_free()
+	await _frames(2)
+
+	SaveManager.data = snapshot
+	SaveManager.save()
+
+
+# --------------------------------------------------------- pass & play
+
+func _test_party_flow() -> void:
+	print("\n[pass & play party]")
+	SaveManager.set_setting("touch_controls", "keyboard")
+	var snapshot: Dictionary = SaveManager.data.duplicate(true)
+	var lb_before := {}
+	for m in Branding.MODES:
+		lb_before[m] = SaveManager.leaderboard_for(m).size()
+	var stats_before: Dictionary = SaveManager.stats().duplicate(true)
+	var ms_before: Dictionary = SaveManager.achieved_milestones().duplicate(true)
+
+	PartyManager.start_party("versus", MatchRules.GOAL, ["Ann", "Bob", "   ", "Cyd", "Extra"])
+	_check(PartyManager.active and PartyManager.players.size() == 4, "party caps at 4 players")
+	_check(PartyManager.players[2] == "PLAYER 3", "blank party name gets a fallback")
+	_check(PartyManager.mode == "versus" and PartyManager.goal == 40, "party stores mode and goal")
+	_check(PartyManager.seed_value > 0 and PartyManager.seed_value % 2 == 1, "party picks a positive odd seed")
+	PartyManager.start_party("powerup", 40, ["Ann"])
+	_check(PartyManager.players.size() == 2 and PartyManager.players[1] == "PLAYER 2", "party pads to 2 players")
+	_check(PartyManager.mode == "powerup", "party accepts the power-up mode")
+	PartyManager.start_party("bogus", 0, ["Ann", "Bob"])
+	_check(PartyManager.mode == "versus" and PartyManager.goal == 40, "unknown party mode falls back to versus")
+
+	PartyManager.start_party("versus", 40, ["Ann", "Bob"])
+	var game = await _spawn_game("classic")
+	if not game is GameScreen:
+		_check(false, "party game scene loaded")
+		return
+	await _frames(2)
+	_check(game._party and game.mode == "champions", "party versus runs with modern Champions rules")
+	_check(game._goal() == 40, "party run uses the 40-line race goal")
+	_check(game._player_label == "Ann", "party run labels the current player")
+	_check(game.state == "paused" and game._party_handoff, "party turn waits on the handoff overlay")
+	_check(game._overlay.visible, "handoff overlay is visible")
+	var handoff_text := ""
+	for label in _all_labels(game._overlay):
+		handoff_text += label.text + "\n"
+	_check(handoff_text.contains("PASS & PLAY") and handoff_text.contains("Ann"),
+		"handoff overlay names the player")
+	_check(handoff_text.contains("Player 1 of 2"), "handoff overlay shows the turn number")
+	var ann_piece: String = game.piece_type
+	var ann_queue: Array = game.next_queue.duplicate()
+	var elapsed_before: float = game.elapsed
+	await _physics_frames(5)
+	_check(game.elapsed == elapsed_before, "party clock is frozen during handoff")
+	game._begin_party_turn()
+	await _physics_frames(2)
+	_check(game.state == "playing" and not game._party_handoff, "START MY TURN begins the run")
+	_check(not game._overlay.visible, "handoff overlay closes when the turn starts")
+	game._toggle_pause()
+	await _frames(1)
+	var pause_text := _overlay_text(game._overlay)
+	_check(pause_text.contains("RESTART TURN") and pause_text.contains("MAIN MENU"),
+		"party pause offers RESTART TURN and MAIN MENU")
+	game._toggle_pause()
+	await _frames(1)
+	game.lines = 40
+	game.score = 7777
+	game._win_game()
+	await _frames(2)
+	_check(game.state == "won" and PartyManager.has_result(0), "reaching the goal records the party turn")
+	_check(not PartyManager.has_result(1), "the next player's turn is still pending")
+	var result_text := _overlay_text(game._overlay)
+	_check(result_text.contains("GOAL REACHED!") and result_text.contains("PASS TO BOB"),
+		"result overlay hands over to the next player")
+	game.queue_free()
+	await _frames(2)
+
+	PartyManager.advance()
+	_check(PartyManager.turn == 1 and PartyManager.current_player() == "Bob", "advance moves to the next player")
+	game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "second party turn loaded")
+		return
+	await _frames(2)
+	_check(game._player_label == "Bob" and game.state == "paused", "second player gets their own handoff")
+	_check(game.piece_type == ann_piece and game.next_queue == ann_queue,
+		"every party player gets the same seeded piece sequence")
+	game._begin_party_turn()
+	await _physics_frames(1)
+	game.lines = 12
+	game.score = 900
+	game._game_over()
+	await _frames(2)
+	_check(game.state == "over" and PartyManager.has_result(1), "topping out records the party turn")
+	var final_text := _overlay_text(game._overlay)
+	_check(final_text.contains("PARTY COMPLETE!") and final_text.contains("ANN WINS!"),
+		"final overlay crowns the party winner")
+	_check(final_text.contains("FINAL STANDINGS"), "final overlay shows ranked standings")
+	var standings := PartyManager.standings()
+	_check(standings.size() == 2 and int(standings[0]["id"]) == 0 and int(standings[0]["rank"]) == 1,
+		"party standings rank the goal scorer first")
+	_check(int(standings[1]["lines"]) == 12 and int(standings[1]["rank"]) == 2,
+		"party standings keep the other player's result")
+	PartyManager.reset_results()
+	_check(PartyManager.turn == 0 and not PartyManager.has_result(0) and not PartyManager.has_result(1),
+		"rematch clears the recorded turns")
+	_check(PartyManager.players.size() == 2 and PartyManager.active, "rematch keeps the same players")
+	game.queue_free()
+	await _frames(2)
+
+	for m in Branding.MODES:
+		_check(SaveManager.leaderboard_for(m).size() == int(lb_before[m]),
+			"party run leaves the %s leaderboard untouched" % m)
+	_check(int(SaveManager.stats().get("games", 0)) == int(stats_before.get("games", 0)),
+		"party run leaves lifetime stats untouched")
+	_check(SaveManager.achieved_milestones() == ms_before, "party run leaves milestones untouched")
+	PartyManager.clear()
+	_check(not PartyManager.active and PartyManager.players.is_empty(), "clear ends the party")
+
+	# A Power-Up party turn runs the Power-Up rules against the 40-line goal.
+	PartyManager.start_party("powerup", 40, ["Ann", "Bob"])
+	game = await _spawn_game("champions")
+	if game is GameScreen:
+		await _frames(2)
+		_check(game.mode == "powerup" and game._powerups(), "powerup party turn uses the Power-Up rules")
+		_check(game._goal() == 40, "powerup party turn keeps the 40-line race goal")
+		_check(game._power_label != null, "powerup party turn shows the power-up HUD")
+		game.queue_free()
+		await _frames(2)
+	PartyManager.clear()
+
+	SaveManager.data = snapshot
+	SaveManager.save()
+
+
+# ------------------------------------------------------------ LAN contract
+
+func _test_lan_contract() -> void:
+	print("\n[lan multiplayer]")
+	NetPlay.leave(true)
+	_check(NetPlay.lan_available(), "LAN is available on desktop builds")
+	_check(NetPlay.PORT == 47800 and NetPlay.DISCOVERY_PORT == 47801, "LAN uses the documented UDP ports")
+	var local := NetPlay.local_address()
+	_check(local.is_empty() or (local.split(".").size() == 4 and local != "127.0.0.1"
+		and not local.contains(":")), "LAN address hint is a non-loopback IPv4 address or empty")
+
+	var packet := NetPlay.make_discovery_packet("Ann's Deck", 3, false)
+	var info := NetPlay.parse_discovery_packet(packet)
+	_check(str(info.get("name", "")) == "Ann's Deck" and int(info.get("count", 0)) == 3
+		and int(info.get("port", 0)) == NetPlay.PORT and not bool(info.get("in_match", true)),
+		"discovery packet round-trips")
+	_check(NetPlay.parse_discovery_packet("garbage").is_empty(), "garbage discovery packets are ignored")
+	_check(NetPlay.parse_discovery_packet("BBGLOBBY|9|Host|2|47800|0").is_empty(),
+		"unknown discovery versions are ignored")
+	_check(NetPlay.parse_discovery_packet("BBGLOBBY|1|Host|2|0|0").is_empty(),
+		"invalid discovery ports are ignored")
+	_check(NetPlay.parse_discovery_packet(NetPlay.make_discovery_packet("Host", 9, true)).get("count", 0) == 4,
+		"discovery player counts are clamped to the table size")
+
+	NetPlay.discovered.clear()
+	_check(NetPlay._parse_beacon(NetPlay.make_discovery_packet("Host", 2, false), "192.168.1.50"),
+		"beacon adds a discovered host")
+	_check(NetPlay.discovered.has("192.168.1.50")
+		and int(NetPlay.discovered["192.168.1.50"]["players"]) == 2,
+		"discovered host keeps its player count")
+	_check(not NetPlay._parse_beacon(NetPlay.make_discovery_packet("Host", 2, false), "192.168.1.50"),
+		"unchanged beacon does not re-emit")
+	_check(NetPlay._parse_beacon(NetPlay.make_discovery_packet("Host", 3, false), "192.168.1.50"),
+		"changed beacon updates the entry")
+	_check(not NetPlay._parse_beacon("nonsense", "192.168.1.51"), "invalid beacon is ignored")
+	NetPlay.discovered.clear()
+
+	var clean := NetPlay._sanitize_result({"won": true, "lines": 40, "garbage": 12, "attack": 3})
+	_check(not clean.has("garbage") and not clean.has("attack"),
+		"result sanitizer has no garbage or attack fields")
+	var roster_entry := NetPlay._new_player(2, "Guest", false)
+	_check(not roster_entry.has("garbage") and not roster_entry.has("pending_garbage")
+		and not roster_entry.has("incoming"), "LAN roster has no garbage fields")
+
+	var events := {"started": 0, "ended": 0, "returned": 0, "lobby": 0, "notice": 0}
+	var on_started := func() -> void: events["started"] += 1
+	var on_ended := func() -> void: events["ended"] += 1
+	var on_returned := func() -> void: events["returned"] += 1
+	var on_lobby := func() -> void: events["lobby"] += 1
+	var on_notice := func(_text: String, _bad: bool) -> void: events["notice"] += 1
+	NetPlay.match_started.connect(on_started)
+	NetPlay.match_ended.connect(on_ended)
+	NetPlay.returned_to_lobby.connect(on_returned)
+	NetPlay.lobby_changed.connect(on_lobby)
+	NetPlay.notice.connect(on_notice)
+
+	_check(not NetPlay.join_game("", "Guest") and events["notice"] == 1,
+		"joining without an address is refused with a notice")
+	_check(NetPlay.host_game("Host", "powerup"), "host_game opens a LAN lobby")
+	_check(NetPlay.session_active and NetPlay.is_host and NetPlay.match_mode == "powerup",
+		"host owns the lobby and mode")
+	_check(NetPlay.players.size() == 1 and NetPlay.order == [1], "host is player 1")
+	_check(not NetPlay.is_ready_to_start(), "a lone host cannot start a match")
+	_check(not NetPlay.start_match(), "start_match refuses with fewer than 2 players")
+	_check(NetPlay._lobby_state().get("mode", "") == "powerup", "lobby state carries the host's mode")
+
+	# Simulate a second player joining: the host roster is the single source of truth.
+	NetPlay.order.append(2)
+	NetPlay.players[2] = NetPlay._new_player(2, "Guest", false)
+	_check(not NetPlay.is_ready_to_start(), "a match waits for every guest to be ready")
+	NetPlay.players[2]["ready"] = true
+	_check(NetPlay.is_ready_to_start(), "host can start once a guest is ready")
+	_check(NetPlay.start_match(), "host starts the match")
+	_check(NetPlay.match_running and events["started"] == 1, "match_started fires and the match is running")
+	_check(NetPlay.seed_value > 0 and NetPlay.seed_value % 2 == 1, "LAN match picks a shared seed")
+	_check(NetPlay.goal == 40, "LAN match goal is 40 lines")
+	_check(NetPlay.match_mode == "powerup", "LAN match keeps the host's mode")
+
+	NetPlay.push_progress(12, 1500, false, 4.5)
+	_check(int(NetPlay.players[1]["lines"]) == 12 and int(NetPlay.players[1]["score"]) == 1500,
+		"progress updates the host roster")
+	NetPlay.push_progress(40, 9000, false, 61.0)
+	NetPlay.report_finish({"won": true, "lines": 40, "score": 9000, "elapsed": 61.0,
+		"garbage": 99, "attack": 5})
+	_check(NetPlay.match_over and NetPlay.winner_id == 1 and NetPlay.local_won,
+		"first to the goal wins the LAN match")
+	_check(events["ended"] == 1, "match_ended fires once")
+	_check(NetPlay.final_standings.size() == 2 and int(NetPlay.final_standings[0]["id"]) == 1
+		and int(NetPlay.final_standings[0]["rank"]) == 1, "final standings rank the winner first")
+	_check(not NetPlay.final_standings[0].has("garbage") and not NetPlay.final_standings[0].has("attack"),
+		"finish results drop unknown attack fields")
+	NetPlay.push_progress(0, 0, false, 99.0)
+	_check(int(NetPlay.players[1]["lines"]) == 40, "progress after the match ends is ignored")
+
+	NetPlay.return_to_lobby()
+	_check(not NetPlay.match_running and not NetPlay.match_over and events["returned"] == 1,
+		"return_to_lobby resets the match")
+	_check(int(NetPlay.players[1]["lines"]) == 0 and bool(NetPlay.players[2]["ready"]),
+		"return_to_lobby clears progress and keeps ready guests")
+	_check(NetPlay.start_match(), "host can start a rematch from the lobby")
+	NetPlay.report_finish({"won": false, "lines": 10, "score": 500, "elapsed": 20.0})
+	_check(NetPlay.match_over and NetPlay.winner_id == 2 and not NetPlay.local_won,
+		"the last player still running wins when everyone else tops out")
+	_check(events["ended"] == 2, "match_ended fires for the second match too")
+
+	NetPlay.leave(true)
+	_check(not NetPlay.session_active and NetPlay.players.is_empty(), "leave closes the LAN session")
+	_check(NetPlay.join_game("127.0.0.1:47800", "Guest"), "join_game accepts host:port")
+	_check(NetPlay.session_active and not NetPlay.is_host and NetPlay.host_address == "127.0.0.1",
+		"join_game stores the host address")
+	NetPlay.leave(true)
+	_check(not NetPlay.session_active, "leaving a pending join closes the client")
+
+	NetPlay.match_started.disconnect(on_started)
+	NetPlay.match_ended.disconnect(on_ended)
+	NetPlay.returned_to_lobby.disconnect(on_returned)
+	NetPlay.lobby_changed.disconnect(on_lobby)
+	NetPlay.notice.disconnect(on_notice)
+
+
+# -------------------------------------------------------- multiplayer lobby
+
+func _test_multiplayer_lobby() -> void:
+	print("\n[multiplayer lobby]")
+	SaveManager.set_setting("touch_controls", "keyboard")
+	var snapshot: Dictionary = SaveManager.data.duplicate(true)
+	SaveManager.set_player_name("Lobby Tester")
+	NetPlay.leave(true)
+	var scene: PackedScene = load("res://scenes/multiplayer.tscn")
+	_check(scene != null, "multiplayer scene loads")
+	if scene == null:
+		return
+	var lobby = scene.instantiate()
+	add_child(lobby)
+	await _frames(3)
+	_check(lobby.get("content") != null and lobby.get("content").get_child_count() > 0,
+		"multiplayer lobby builds its content")
+	var buttons := {}
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("PASS & PLAY"), "lobby has a Pass & Play tab")
+	var lan_tab_found := false
+	for label in buttons.keys():
+		if label.begins_with("LAN") and label.contains("SAME WI-FI"):
+			lan_tab_found = true
+	_check(lan_tab_found, "lobby has a LAN tab on desktop")
+	_check(buttons.has("VERSUS") and buttons.has("POWER-UP"), "lobby offers Versus and Power-Up modes")
+	_check(buttons.has("START PASS & PLAY"), "lobby has a start button for Pass & Play")
+	var fields := lobby.find_children("*", "LineEdit", true, false)
+	_check(fields.size() == 2, "Pass & Play starts with two name fields")
+	_check(fields.size() >= 1 and (fields[0] as LineEdit).text == "Lobby Tester",
+		"first name field is prefilled with the saved player name")
+	lobby._set_party_count(4)
+	await _frames(2)
+	fields = lobby.find_children("*", "LineEdit", true, false)
+	_check(fields.size() == 4, "choosing 4 players shows four name fields")
+	lobby._set_match_mode("powerup")
+	await _frames(2)
+	_check(str(lobby.get("_match_mode")) == "powerup", "lobby switches to Power-Up mode")
+	var rules_label: Label = lobby.get("_mode_rules_label")
+	_check(rules_label != null and rules_label.text.contains("power-up"),
+		"Power-Up rules text is shown")
+	lobby._set_match_mode("versus")
+	await _frames(2)
+	_check(str(lobby.get("_match_mode")) == "versus", "lobby switches back to Versus mode")
+
+	lobby._set_tab("lan")
+	await _frames(3)
+	buttons.clear()
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("HOST GAME") and buttons.has("JOIN GAME"), "LAN tab has host and join cards")
+	_check(buttons.has("VERSUS") and buttons.has("POWER-UP"), "LAN host card offers both modes")
+
+	lobby._host_lan()
+	await _frames(3)
+	_check(NetPlay.session_active and NetPlay.is_host, "HOST GAME opens a LAN lobby")
+	buttons.clear()
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("START MATCH") and buttons.has("LEAVE LOBBY"),
+		"connected lobby shows START MATCH and LEAVE LOBBY")
+	_check(buttons.has("START MATCH") and (buttons["START MATCH"] as Button).disabled,
+		"START MATCH is disabled with one player")
+	var lobby_text := ""
+	for label in _all_labels(lobby):
+		lobby_text += label.text + "\n"
+	_check(lobby_text.contains("Lobby Tester") and lobby_text.contains("HOST"),
+		"lobby roster lists the host")
+	_check(lobby_text.contains("1 / 4 players"), "lobby shows the player count")
+	_check(lobby_text.contains("UDP") and (lobby_text.contains("Join address")
+		or lobby_text.contains("Join port")), "host lobby shows the join address or UDP port")
+
+	NetPlay.order.append(2)
+	NetPlay.players[2] = NetPlay._new_player(2, "Guest", false)
+	NetPlay._host_lobby_changed()
+	await _frames(3)
+	buttons.clear()
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("START MATCH") and (buttons["START MATCH"] as Button).disabled,
+		"START MATCH waits for the guest to be ready")
+	NetPlay.players[2]["ready"] = true
+	NetPlay._host_lobby_changed()
+	await _frames(3)
+	buttons.clear()
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("START MATCH") and not (buttons["START MATCH"] as Button).disabled,
+		"START MATCH enables once the guest is ready")
+	lobby._set_match_mode("powerup")
+	await _frames(2)
+	_check(NetPlay.match_mode == "powerup", "host mode change updates the LAN session")
+	lobby._leave_lan()
+	await _frames(3)
+	_check(not NetPlay.session_active, "LEAVE LOBBY closes the LAN session")
+	buttons.clear()
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("HOST GAME") and buttons.has("JOIN GAME"),
+		"leaving returns to the host/join cards")
+	lobby.queue_free()
+	await _frames(2)
+	NetPlay.leave(true)
+	SaveManager.data = snapshot
+	SaveManager.save()
 
 
 # ------------------------------------------- settings and clearing the board

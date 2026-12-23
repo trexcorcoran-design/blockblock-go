@@ -38,12 +38,7 @@ func _build_content() -> void:
 
 
 func _mode_color(mode: String) -> Color:
-	match mode:
-		"classic":
-			return Ui.GOLD
-		"impossible":
-			return Ui.BAD
-	return Ui.ACCENT
+	return Branding.mode_color(mode)
 
 
 func _section_header(text: String, color: Color) -> Control:

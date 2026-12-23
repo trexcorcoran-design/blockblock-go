@@ -8,6 +8,7 @@ extends Node
 
 const SHOTS := [
 	["res://scenes/main_menu.tscn", "shot_menu.png"],
+	["res://scenes/multiplayer.tscn", "shot_multiplayer.png"],
 	["res://scenes/game.tscn", "shot_game.png"],
 	["res://scenes/leaderboards.tscn", "shot_leaderboards.png"],
 	["res://scenes/profile.tscn", "shot_profile.png"],
@@ -38,6 +39,80 @@ func _ready() -> void:
 		node.queue_free()
 		await get_tree().process_frame
 
+	# Extra shot: the LAN side of the multiplayer lobby with a hosted lobby
+	# (one guest simulated in the roster; no network is opened).
+	var lan_lobby_scene: PackedScene = load("res://scenes/multiplayer.tscn")
+	NetPlay.leave(true)
+	var lan_lobby := lan_lobby_scene.instantiate()
+	get_tree().root.add_child(lan_lobby)
+	await get_tree().process_frame
+	lan_lobby._set_tab("lan")
+	lan_lobby._host_lan()
+	NetPlay.order.append(2)
+	NetPlay.players[2] = NetPlay._new_player(2, "NOVA", true)
+	NetPlay._host_lobby_changed()
+	for _i in range(8):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var lan_image := get_viewport().get_texture().get_image()
+	lan_image.save_png("user://shot_multiplayer_lan.png")
+	print("saved ", ProjectSettings.globalize_path("user://shot_multiplayer_lan.png"))
+	lan_lobby.queue_free()
+	await get_tree().process_frame
+	NetPlay.leave(true)
+
+	# Extra shots: Power-Up Edition mid-run with every effect active, and the
+	# Pass & Play handoff card.
+	GameScreen.start_mode = "powerup"
+	var pw_scene: PackedScene = load("res://scenes/game.tscn")
+	var pw := pw_scene.instantiate()
+	get_tree().root.add_child(pw)
+	for _i in range(10):
+		await get_tree().process_frame
+	pw.set_physics_process(false)
+	pw.board.reset()
+	for y in range(13, 20):
+		for x in range(10):
+			if (x * 5 + y * 3) % 9 != 0:
+				pw.board.cells[y][x] = (x + y * 2) % 7
+	pw.score = 24850
+	pw.level = 6
+	pw.lines = 42
+	pw.pieces = 131
+	pw.tetrises = 3
+	pw._power_clears = 6
+	pw._power_slow_tier = 3
+	pw._power_slow_left = 9.0
+	pw._power_score_tier = 2
+	pw._power_score_left = 12.0
+	pw._power_shield_tier = 2
+	pw._power_shield_charges = 2
+	pw._update_view()
+	pw._update_hud()
+	pw._queue_powerup_banner("shield", 2, 1)
+	for _i in range(4):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var pw_image := get_viewport().get_texture().get_image()
+	pw_image.save_png("user://shot_powerup.png")
+	print("saved ", ProjectSettings.globalize_path("user://shot_powerup.png"))
+	pw.queue_free()
+	await get_tree().process_frame
+
+	PartyManager.start_party("versus", MatchRules.GOAL, ["PLAYER", "NOVA", "KAI"])
+	GameScreen.start_mode = "champions"
+	var party := pw_scene.instantiate()
+	get_tree().root.add_child(party)
+	for _i in range(6):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var party_image := get_viewport().get_texture().get_image()
+	party_image.save_png("user://shot_party_handoff.png")
+	print("saved ", ProjectSettings.globalize_path("user://shot_party_handoff.png"))
+	party.queue_free()
+	await get_tree().process_frame
+	PartyManager.clear()
+
 	# Extra shots: on-screen controls, landscape and portrait. The portrait
 	# window is resized before the scene is built so the layout is chosen for
 	# the real aspect ratio.
@@ -60,12 +135,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.2.6"
-	Updater.release_notes = "• Browser version: much smoother play — no input lag, no fighting over pieces after a drop, and steady frame rate even with a tall stack\n• Browser version: one fixed track for each place, no music picker\n• Faster drawing and lighter background on every platform"
+	Updater.latest_version = "1.3.0"
+	Updater.release_notes = "• New Power-Up Edition: every line clear grants a rotating power-up that gets stronger as you clear more lines\n• New 2–4 player multiplayer: Pass & Play on every build plus LAN on Windows and Android, with no garbage attacks\n• Browser: the game now fits between the phone browser's toolbars, with larger touch buttons and a reachable pause button"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.2.6-windows.zip"
-	Updater.asset_size = 44651371
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.2.6-windows.zip"
+	Updater.asset_name = "blockblockgo-1.3.0-windows.zip"
+	Updater.asset_size = 46120118
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.3.0-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame
@@ -118,21 +193,24 @@ func _ready() -> void:
 	await _capture_classic(29, "shot_nes_29.png")
 	await _capture_classic(140, "shot_nes_140.png")
 
-	# Extra shot: the Impossible leaderboard tab, populated from demo data.
-	var lb_scene: PackedScene = load("res://scenes/leaderboards.tscn")
-	var lb := lb_scene.instantiate()
-	get_tree().root.add_child(lb)
-	for _i in range(8):
+	# Extra shots: the Impossible and Power-Up leaderboard tabs, populated from
+	# demo data.
+	for pair in [["impossible", "shot_leaderboard_impossible.png"],
+			["powerup", "shot_leaderboard_powerup.png"]]:
+		var lb_scene: PackedScene = load("res://scenes/leaderboards.tscn")
+		var lb := lb_scene.instantiate()
+		get_tree().root.add_child(lb)
+		for _i in range(8):
+			await get_tree().process_frame
+		lb._select_tab(pair[0])
+		for _i in range(8):
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var global_image := get_viewport().get_texture().get_image()
+		global_image.save_png("user://" + pair[1])
+		print("saved ", ProjectSettings.globalize_path("user://" + pair[1]))
+		lb.queue_free()
 		await get_tree().process_frame
-	lb._select_tab("impossible")
-	for _i in range(8):
-		await get_tree().process_frame
-	await RenderingServer.frame_post_draw
-	var global_image := get_viewport().get_texture().get_image()
-	global_image.save_png("user://shot_leaderboard_impossible.png")
-	print("saved ", ProjectSettings.globalize_path("user://shot_leaderboard_impossible.png"))
-	lb.queue_free()
-	await get_tree().process_frame
 
 	# Extra shot: Impossible mode mid-run with a raised garbage row.
 	GameScreen.start_mode = "impossible"
@@ -273,11 +351,14 @@ func _capture_classic(level_value: int, file: String) -> void:
 ## layouts can be inspected without playing nine games first.
 func _seed_demo_data() -> void:
 	var d := SaveManager.data
-	d["stats"]["games"] = 9
+	d["stats"]["games"] = 11
 	d["stats"]["time"] = 4380.0
-	d["stats"]["lines"] = 824
-	d["stats"]["score_sum"] = 612400
+	d["stats"]["lines"] = 999
+	d["stats"]["score_sum"] = 831500
 	d["stats"]["longest"] = 1180.0
+	d["stats"]["best_score"]["powerup"] = 142800
+	d["stats"]["best_level"]["powerup"] = 14
+	d["stats"]["best_lines"]["powerup"] = 104
 	d["stats"]["best_score"]["champions"] = 184320
 	d["stats"]["best_level"]["champions"] = 16
 	d["stats"]["best_lines"]["champions"] = 152
@@ -298,6 +379,8 @@ func _seed_demo_data() -> void:
 		["IRIS", "classic", 21300, 8, 41, "2026-12-06", 260, 2, 0, 0, 280, false],
 		["ACE", "impossible", 24800, 7, 50, "2026-12-12", 188, 5, 2, 3, 240, true],
 		["PLAYER", "impossible", 19300, 6, 43, "2026-12-12", 214, 3, 1, 2, 260, false],
+		["PLAYER", "powerup", 142800, 14, 104, "2026-12-13", 528, 8, 2, 5, 690, true],
+		["NOVA", "powerup", 76300, 9, 71, "2026-12-12", 372, 4, 1, 3, 460, false],
 	]
 	var board: Array = []
 	var demo_index := 0

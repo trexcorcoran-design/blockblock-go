@@ -30,7 +30,9 @@ func _ready() -> void:
 	await _test_touch_layout_sizes()
 	await _test_powerup_game()
 	await _test_party_flow()
+	await _test_party_tournament()
 	await _test_lan_contract()
+	await _test_lan_tournament_screen()
 	await _test_multiplayer_lobby()
 	await _test_settings_and_clear_leaderboard()
 	await _test_updater()
@@ -134,19 +136,20 @@ func _test_menu_screens() -> void:
 				if b is Button and str(b.text) == "IMPOSSIBLE":
 					found_impossible_tab = true
 			_check(found_impossible_tab, "leaderboard has an Impossible tab")
-			var found_powerup_tab := false
+			var tab_titles: Array[String] = []
 			for b in node.get("_tab_bar").get_children():
-				if b is Button and str(b.text) == "POWER-UP":
-					found_powerup_tab = true
-			_check(found_powerup_tab, "leaderboard has a Power-Up tab")
-			node._select_tab("powerup")
+				if b is Button:
+					tab_titles.append(str(b.text))
+			_check(not tab_titles.has("POWER-UP"), "leaderboard has no Power-Up tab (Power-Up is multiplayer-only)")
+			_check(tab_titles == ["CHAMPIONS", "CLASSIC", "IMPOSSIBLE"], "leaderboard has one tab per solo mode")
+			node._select_tab("champions")
 			await _frames(2)
-			var powerup_text := ""
-			for label in _all_labels(node.get("_list_box")):
-				powerup_text += label.text + "\n"
-			_check(powerup_text.contains("Power-Up Edition"), "leaderboard Power-Up tab shows the Power-Up board")
+			var side_text := ""
+			for label in _all_labels(node.get("_side_box")):
+				side_text += label.text + "\n"
+			_check(side_text.contains("PERSONAL BEST — CHAMPIONS"), "leaderboard Champions tab shows the Champions board")
 			_check(node.get("_list_box") != null and node.get("_list_box").get_child_count() > 0,
-				"leaderboard Power-Up tab rebuilds the list")
+				"leaderboard Champions tab rebuilds the list")
 			var has_online_tab := false
 			for b in node.get("_tab_bar").get_children():
 				if b is Button and str(b.text) == "ONLINE":
@@ -236,7 +239,9 @@ func _test_menu_screens() -> void:
 			var stats_text := ""
 			for label in _all_labels(stats_node):
 				stats_text += label.text + "\n"
-			_check(stats_text.contains("POWER-UP EDITION"), "statistics shows a Power-Up Edition card")
+			_check(stats_text.contains("CHAMPIONS EDITION") and stats_text.contains("CLASSIC EDITION")
+				and stats_text.contains("IMPOSSIBLE EDITION"), "statistics shows a card for every solo mode")
+			_check(not stats_text.contains("POWER-UP"), "statistics has no Power-Up card (multiplayer-only mode)")
 			stats_node.queue_free()
 			await _frames(2)
 			SaveManager.data = stats_snapshot
@@ -246,8 +251,12 @@ func _test_menu_screens() -> void:
 			var credits_text := ""
 			for label in _all_labels(node):
 				credits_text += label.text + "\n"
-			_check(credits_text.contains("POWER-UP EDITION"), "credits describe the Power-Up Edition")
-			_check(credits_text.contains("MULTIPLAYER"), "credits describe multiplayer")
+			_check(credits_text.contains("POWER-UP") and credits_text.contains("Multiplayer-only"),
+				"credits describe Power-Up as a multiplayer-only mode")
+			_check(credits_text.contains("MULTIPLAYER") and credits_text.contains("2–8 players"),
+				"credits describe 2–8 player multiplayer")
+			_check(credits_text.contains("TOURNAMENT") and credits_text.contains("single elimination"),
+				"credits describe Tournament mode")
 		if path.ends_with("multiplayer.tscn"):
 			_check(node.get("content") != null and node.get("content").get_child_count() > 0,
 				"multiplayer lobby builds its content")
@@ -276,13 +285,14 @@ func _test_menu_screens() -> void:
 		if b is Button and str(b.text) == "MULTIPLAYER":
 			found_multiplayer = true
 	_check(found_impossible, "main menu has an Impossible Edition entry")
-	_check(found_powerup, "main menu has a Power-Up Edition entry")
+	_check(not found_powerup, "main menu has no solo Power-Up Edition entry")
 	_check(found_multiplayer, "main menu has a Multiplayer entry")
 	var menu_hint := ""
 	for label in _all_labels(menu):
-		if label.text.contains("Power-Up") and label.text.contains("Multiplayer"):
+		if label.text.contains("Power-Up is multiplayer-only") and label.text.contains("Tournament"):
 			menu_hint = label.text
-	_check(not menu_hint.is_empty(), "main menu hint explains Power-Up and Multiplayer")
+	_check(not menu_hint.is_empty(), "main menu hint explains multiplayer Power-Up and Tournament")
+	_check(menu_hint.contains("2–8 players"), "main menu hint lists 2–8 players")
 	menu.queue_free()
 	await _frames(2)
 
@@ -1336,25 +1346,51 @@ func _test_touch_layout_sizes() -> void:
 # ------------------------------------------------------- power-up edition
 
 func _test_powerup_game() -> void:
-	print("\n[power-up edition]")
+	print("\n[power-up mode (multiplayer only)]")
 	SaveManager.set_setting("touch_controls", "keyboard")
 	var snapshot: Dictionary = SaveManager.data.duplicate(true)
-	var game = await _spawn_game("powerup")
-	if not game is GameScreen:
-		_check(false, "powerup game scene loaded")
+	var lb_before := {}
+	for m in Branding.MODES:
+		lb_before[m] = SaveManager.leaderboard_for(m).size()
+	var stats_before: Dictionary = SaveManager.stats().duplicate(true)
+	var ms_before: Dictionary = SaveManager.achieved_milestones().duplicate(true)
+	PartyManager.clear()
+
+	# Solo Power-Up was removed in 1.4.0: asking for it falls back to Champions.
+	var solo = await _spawn_game("powerup")
+	if not solo is GameScreen:
+		_check(false, "solo fallback game scene loaded")
 		return
+	_check(solo.mode == "champions", "a solo powerup request falls back to Champions")
+	_check(not solo._powerups() and solo._power_label == null and solo._best_label != null,
+		"solo play has no power-up HUD and keeps the personal best panel")
+	_check(solo._goal() == Branding.win_lines("champions"), "solo fallback uses the Champions win goal")
+	solo.queue_free()
+	await _frames(2)
+
+	# Power-Up is a multiplayer mode: 40-line race goal with the modern rules.
+	PartyManager.start_party("powerup", 40, ["Ann", "Bob"])
+	var game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "powerup party game scene loaded")
+		return
+	await _frames(2)
 	_check(game.mode == "powerup", "powerup mode selected")
 	_check(game._powerups() and game._modern() and not game._impossible(), "powerup uses the modern rules")
-	_check(game._goal() == 100, "powerup win goal is 100 lines")
+	_check(game._goal() == 40, "powerup multiplayer goal is 40 lines")
 	_check(game._power_label != null, "powerup HUD panel is built")
 	_check(game._power_label != null and game._power_label.text.begins_with("Next clear: SLOW MOTION"),
 		"HUD shows the next power-up")
-	_check(game._best_label != null, "solo powerup run shows the personal best panel")
+	_check(game._best_label == null, "multiplayer powerup runs show no solo personal best panel")
 	var top_text := ""
 	for label in _all_labels(game):
-		if label.text.begins_with("POWER-UP EDITION"):
+		if label.text.begins_with("PASS & PLAY ·"):
 			top_text = label.text
-	_check(top_text.contains("clear lines for power-ups"), "top bar labels the Power-Up Edition")
+	_check(top_text.contains("POWER-UP") and top_text.contains("Ann") and top_text.contains("(1/2)"),
+		"top bar labels the Power-Up multiplayer bout")
+	game._begin_party_turn()
+	await _physics_frames(1)
+	_check(game.state == "playing", "powerup bout starts after the handoff")
 
 	# 1. SLOW MOTION: gravity is multiplied by the tier factor.
 	game.board.reset()
@@ -1411,26 +1447,38 @@ func _test_powerup_game() -> void:
 	_check(game.lines == 4, "shield clears the bottom rows when it absorbs a top-out")
 	_check(game.board.cells[19][0] == -1 and game.board.cells[16][0] == -1,
 		"shield removes the lowest occupied rows")
-	# Without a charge the next top-out ends the run as usual.
+	# Without a charge the next top-out ends the bout as usual — and a
+	# multiplayer run never asks for a leaderboard name.
 	game._game_over()
 	await _frames(2)
 	_check(game.state == "over", "without a shield charge a top-out ends the run")
-	_check(game._overlay.visible and game._win_name_field != null,
-		"powerup game over offers the local leaderboard name picker")
+	_check(PartyManager.has_result(0), "topping out records the powerup party turn")
+	_check(game._overlay.visible and game._win_name_field == null,
+		"powerup game over offers no solo leaderboard name picker")
+	var over_text := _overlay_text(game._overlay)
+	_check(over_text.contains("TOPPED OUT") and over_text.contains("PASS TO BOB"),
+		"powerup game over hands over to the next party player")
 	game.queue_free()
 	await _frames(2)
 
-	# Reaching the 100-line goal wins the run and records on the Power-Up board.
-	var game2 = await _spawn_game("powerup")
+	# Reaching the 40-line goal in the bout wins the party; nothing goes on a
+	# solo leaderboard or personal best.
+	PartyManager.advance()
+	var game2 = await _spawn_game("champions")
 	if not game2 is GameScreen:
 		_check(false, "second powerup game loaded")
 		return
+	await _frames(2)
+	_check(game2._player_label == "Bob" and game2.mode == "powerup", "second powerup player gets a powerup bout")
+	game2._begin_party_turn()
+	await _physics_frames(1)
 	game2.board.reset()
 	game2._clearing = 0.0
+	game2._power_clears = 0
 	game2._power_slow_left = 0.0
 	game2._power_score_left = 0.0
 	game2._power_shield_charges = 0
-	game2.lines = 99
+	game2.lines = 39
 	game2.level = 10
 	game2.score = 5000
 	for x in range(10):
@@ -1439,28 +1487,23 @@ func _test_powerup_game() -> void:
 	game2._spawn_piece("I")
 	game2._hard_drop()
 	await _frames(2)
-	_check(game2.state == "won", "clearing the 100th line wins the Power-Up run")
-	_check(game2._overlay.visible and game2._win_name_field != null, "powerup victory overlay asks for a name")
-	var win_text := ""
-	for label in _all_labels(game2._overlay):
-		win_text += label.text + "\n"
-	_check(win_text.contains("RUN COMPLETE!") and win_text.contains("Power-Up Edition — 100 line goal reached"),
-		"powerup victory overlay names the mode and goal")
-	var lb_before := SaveManager.leaderboard_for("powerup").size()
-	game2._record_finish("Power Tester")
-	await _frames(1)
-	_check(game2._win_recorded, "powerup win is recorded under the chosen name")
-	var lb := SaveManager.leaderboard_for("powerup")
-	_check(lb.size() == lb_before + 1, "powerup win is appended to the Power-Up leaderboard")
-	var found := false
-	for e in lb:
-		if str(e.get("name", "")) == "Power Tester" and bool(e.get("won", false)):
-			found = true
-	_check(found, "powerup leaderboard entry carries the chosen name and win flag")
-	_check(int(SaveManager.personal_best("powerup").get("score", 0)) >= game2.score,
-		"powerup personal best follows the win")
+	_check(game2.state == "won", "clearing the 40th line wins the powerup bout")
+	_check(PartyManager.has_result(1) and PartyManager.is_last_turn(), "goal run completes the party")
+	_check(game2._overlay.visible and game2._win_name_field == null, "powerup victory overlay asks for no solo name")
+	var win_text := _overlay_text(game2._overlay)
+	_check(win_text.contains("PARTY COMPLETE!") and win_text.contains("BOB WINS!"),
+		"powerup victory overlay crowns the party winner")
+	_check(not win_text.contains("RUN COMPLETE!"), "powerup multiplayer victory uses the party overlay")
 	game2.queue_free()
 	await _frames(2)
+
+	for m in Branding.MODES:
+		_check(SaveManager.leaderboard_for(m).size() == int(lb_before[m]),
+			"powerup multiplayer run leaves the %s leaderboard untouched" % m)
+	_check(int(SaveManager.stats().get("games", 0)) == int(stats_before.get("games", 0)),
+		"powerup multiplayer run leaves lifetime stats untouched")
+	_check(SaveManager.achieved_milestones() == ms_before, "powerup multiplayer run leaves milestones untouched")
+	PartyManager.clear()
 
 	SaveManager.data = snapshot
 	SaveManager.save()
@@ -1479,10 +1522,15 @@ func _test_party_flow() -> void:
 	var ms_before: Dictionary = SaveManager.achieved_milestones().duplicate(true)
 
 	PartyManager.start_party("versus", MatchRules.GOAL, ["Ann", "Bob", "   ", "Cyd", "Extra"])
-	_check(PartyManager.active and PartyManager.players.size() == 4, "party caps at 4 players")
+	_check(PartyManager.active and PartyManager.players.size() == 5, "party accepts five players")
 	_check(PartyManager.players[2] == "PLAYER 3", "blank party name gets a fallback")
 	_check(PartyManager.mode == "versus" and PartyManager.goal == 40, "party stores mode and goal")
 	_check(PartyManager.seed_value > 0 and PartyManager.seed_value % 2 == 1, "party picks a positive odd seed")
+	_check(not PartyManager.tournament and PartyManager.bracket.is_empty(), "a race party has no tournament bracket")
+	PartyManager.start_party("versus", MatchRules.GOAL, ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"])
+	_check(PartyManager.players.size() == 8, "party caps at 8 players")
+	_check(PartyManager.players.size() == 8 and PartyManager.players[7] == "P8",
+		"party keeps the first eight names")
 	PartyManager.start_party("powerup", 40, ["Ann"])
 	_check(PartyManager.players.size() == 2 and PartyManager.players[1] == "PLAYER 2", "party pads to 2 players")
 	_check(PartyManager.mode == "powerup", "party accepts the power-up mode")
@@ -1592,6 +1640,217 @@ func _test_party_flow() -> void:
 	SaveManager.save()
 
 
+# --------------------------------------------------- pass & play tournament
+
+func _test_party_tournament() -> void:
+	print("\n[pass & play tournament]")
+	SaveManager.set_setting("touch_controls", "keyboard")
+	var snapshot: Dictionary = SaveManager.data.duplicate(true)
+	var stats_before: Dictionary = SaveManager.stats().duplicate(true)
+	var ms_before: Dictionary = SaveManager.achieved_milestones().duplicate(true)
+	var lb_before := {}
+	for m in Branding.MODES:
+		lb_before[m] = SaveManager.leaderboard_for(m).size()
+	PartyManager.clear()
+
+	# Three entrants: one first-round bye, one semifinal, then the final.
+	PartyManager.start_party("versus", MatchRules.GOAL, ["Ann", "Bob", "Cyd"], true, 5)
+	_check(PartyManager.active and PartyManager.tournament, "party starts in tournament mode")
+	_check(PartyManager.players.size() == 3 and PartyManager.bracket_rounds() == 2,
+		"three entrants build a two-round bracket")
+	_check(PartyManager.bracket_lines().size() == 2, "the bracket renders one line per round")
+	_check(PartyManager.tournament_round_name() == "SEMIFINAL", "the opening round is the semifinal")
+	var m0: Dictionary = PartyManager.tournament_match()
+	_check(not m0.is_empty() and int(m0.get("b", -1)) >= 0, "the first bout has two players")
+	if m0.is_empty() or int(m0.get("b", -1)) < 0:
+		return
+	var a_idx := int(m0["a"])
+	var b_idx := int(m0["b"])
+	var a_name := PartyManager.players[a_idx]
+	var b_name := PartyManager.players[b_idx]
+	# The third player got the first-round bye.
+	var bye_idx := 3 - a_idx - b_idx
+	var bye_name := PartyManager.players[bye_idx]
+	_check(PartyManager.current_player() == a_name and PartyManager.leg == 0,
+		"first leg belongs to the first-listed player")
+	_check(PartyManager.tournament_opponent_name() == b_name, "the bout names the opponent")
+	_check(PartyManager.tournament_match_label().contains("MATCH")
+		and PartyManager.tournament_match_label().contains("OF"),
+		"the bout label counts matches in the round")
+
+	# --- First leg: the first-listed player sets the mark with a goal run.
+	var game = await _spawn_game("classic")
+	if not game is GameScreen:
+		_check(false, "tournament game loaded")
+		return
+	await _frames(2)
+	_check(game._party and game.mode == "champions", "tournament bout uses the modern rules in versus")
+	_check(game._goal() == 40, "tournament bout uses the 40-line race goal")
+	_check(game.state == "paused" and game._party_handoff, "tournament bout waits on the handoff panel")
+	var handoff := _overlay_text(game._overlay)
+	_check(handoff.contains("PASS & PLAY TOURNAMENT") and handoff.contains("SEMIFINAL")
+		and handoff.contains("VERSUS"), "handoff names the tournament, round and mode")
+	_check(handoff.contains(a_name) and handoff.contains("You run first"), "first leg handoff says who runs first")
+	_check(handoff.contains("START MY RUN") and handoff.contains("LEAVE TOURNAMENT") and handoff.contains("BRACKET"),
+		"tournament handoff offers START MY RUN, LEAVE TOURNAMENT and the bracket")
+	var bout_piece: String = game.piece_type
+	var bout_queue: Array = game.next_queue.duplicate()
+	await _physics_frames(3)
+	_check(game.elapsed == 0.0, "tournament clock is frozen during the handoff")
+	game._begin_party_turn()
+	await _physics_frames(1)
+	_check(game.state == "playing" and not game._party_handoff, "START MY RUN begins the tournament leg")
+	_check(not game._overlay.visible, "handoff overlay closes when the leg starts")
+	game.lines = 40
+	game.score = 5000
+	game.elapsed = 50.0
+	game._win_game()
+	await _frames(2)
+	_check(PartyManager.leg == 0 and PartyManager.match_history.is_empty(),
+		"the first leg sets the mark without deciding the bout")
+	_check(int(PartyManager.first_leg_result().get("lines", 0)) == 40, "the first leg result is stored")
+	var leg0_text := _overlay_text(game._overlay)
+	_check(leg0_text.contains("GOAL REACHED!") and leg0_text.contains("Set the mark for " + b_name),
+		"first leg result announces the mark to beat")
+	_check(leg0_text.contains("PASS TO " + b_name.to_upper()), "first leg result hands the device to the opponent")
+	_check(leg0_text.contains("Next up: " + b_name + " · SEMIFINAL"), "first leg result previews the second leg")
+	game.queue_free()
+	await _frames(2)
+	# --- Second leg: the opponent tops out, the first player advances.
+	PartyManager.advance()
+	_check(PartyManager.leg == 1 and PartyManager.turn == b_idx and PartyManager.current_player() == b_name,
+		"advance moves to the second leg and the opponent")
+	game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "second tournament leg loaded")
+		return
+	await _frames(2)
+	_check(game._player_label == b_name and game.state == "paused", "second leg gets its own handoff")
+	_check(game.piece_type == bout_piece and game.next_queue == bout_queue,
+		"both legs of a bout share the same seeded piece sequence")
+	handoff = _overlay_text(game._overlay)
+	_check(handoff.contains("Beat the mark — " + a_name) and handoff.contains("GOAL"),
+		"second leg handoff shows the mark to beat")
+	game._begin_party_turn()
+	await _physics_frames(1)
+	game.lines = 9
+	game.score = 450
+	game.elapsed = 20.0
+	game._game_over()
+	await _frames(2)
+	_check(game.state == "over" and PartyManager.match_history.size() == 1,
+		"second leg decides the bout and records it")
+	_check(bool(PartyManager.tournament_match().get("done", false)),
+		"the decided bout carries its winner forward")
+	_check(int(PartyManager.match_history.back().get("winner", -1)) == a_idx,
+		"the goal run beats the opponent's top-out")
+	var leg1_text := _overlay_text(game._overlay)
+	_check(leg1_text.contains(a_name.left(18).to_upper() + " WINS THE BOUT!"), "second leg result crowns the bout winner")
+	_check(leg1_text.contains("BRACKET") and leg1_text.contains("FINAL: " + bye_name + " vs " + a_name),
+		"the post-bout panel shows the updated bracket and next match")
+	_check(leg1_text.contains("START NEXT MATCH") and leg1_text.contains("LEAVE TOURNAMENT"),
+		"post-bout panel offers the next match or leaving")
+	game.queue_free()
+	await _frames(2)
+
+	# --- Final: the bye player hosts the semifinal winner and sets a slower mark.
+	PartyManager.advance()
+	_check(PartyManager.round_index == 1 and PartyManager.leg == 0 and PartyManager.current_player() == bye_name,
+		"advance moves on to the final and the bye player")
+	_check(PartyManager.tournament_round_name() == "FINAL" and PartyManager.tournament_opponent_name() == a_name,
+		"the final pairs the bye player against the semifinal winner")
+	game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "final leg loaded")
+		return
+	await _frames(2)
+	handoff = _overlay_text(game._overlay)
+	_check(handoff.contains("FINAL") and handoff.contains(bye_name) and handoff.contains(a_name),
+		"final handoff names the round and both finalists")
+	game._begin_party_turn()
+	await _physics_frames(1)
+	game.lines = 40
+	game.score = 6000
+	game.elapsed = 60.0
+	game._win_game()
+	await _frames(2)
+	_check(not PartyManager.tournament_complete() and PartyManager.leg == 0,
+		"a first leg in the final does not end the tournament")
+	leg0_text = _overlay_text(game._overlay)
+	_check(leg0_text.contains("PASS TO " + a_name.to_upper()), "the final hands over to the second finalist")
+	game.queue_free()
+	await _frames(2)
+
+	PartyManager.advance()
+	_check(PartyManager.leg == 1 and PartyManager.current_player() == a_name, "the final second leg belongs to the second finalist")
+	game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "final second leg loaded")
+		return
+	await _frames(2)
+	handoff = _overlay_text(game._overlay)
+	_check(handoff.contains("Beat the mark — " + bye_name) and handoff.contains("01:00"),
+		"the final second leg shows the first finalist's mark and time")
+	game._begin_party_turn()
+	await _physics_frames(1)
+	game.lines = 40
+	game.score = 7000
+	game.elapsed = 45.0
+	game._win_game()
+	await _frames(2)
+	_check(PartyManager.tournament_complete() and PartyManager.bout_resolved(),
+		"the faster goal run completes the tournament")
+	_check(PartyManager.champion_index() == a_idx and PartyManager.champion_name() == a_name,
+		"the faster finalist is the champion")
+	var champ_text := _overlay_text(game._overlay)
+	_check(champ_text.contains("TOURNAMENT CHAMPION!") and champ_text.contains(a_name.to_upper() + " WINS!"),
+		"champion overlay crowns the winner")
+	_check(champ_text.contains("BRACKET") and champ_text.contains("FINAL STANDINGS")
+		and champ_text.contains("REMATCH") and champ_text.contains("LEAVE TOURNAMENT"),
+		"champion overlay shows the bracket, standings and rematch")
+	var table: Array = PartyManager.tournament_standings()
+	_check(table.size() == 3 and str(table[0].get("name", "")) == a_name and int(table[0].get("rank", 0)) == 1
+		and bool(table[0].get("won", false)), "tournament standings put the champion first")
+	_check(int(table[0].get("lines", 0)) == 80, "standings total the champion's lines across runs")
+	_check(str(table[1].get("name", "")) == bye_name and str(table[2].get("name", "")) == b_name,
+		"finalists rank above first-round exits")
+	game.queue_free()
+	await _frames(2)
+
+	# Rematch redraws a fresh bracket with the same players.
+	PartyManager.reset_results()
+	_check(PartyManager.active and PartyManager.tournament and PartyManager.players.size() == 3,
+		"rematch keeps the players in tournament mode")
+	_check(PartyManager.match_history.is_empty() and not PartyManager.tournament_complete(),
+		"rematch clears the previous bracket results")
+	_check(PartyManager.bracket_rounds() == 2 and not PartyManager.bracket.is_empty()
+		and PartyManager.bracket_lines().size() == 2, "rematch draws a new bracket")
+	# A power-up tournament keeps the power-up rules in its bouts.
+	PartyManager.start_party("powerup", MatchRules.GOAL, ["Ann", "Bob"], true, 7)
+	game = await _spawn_game("champions")
+	if game is GameScreen:
+		await _frames(2)
+		_check(game.mode == "powerup" and game._powerups() and game._goal() == 40,
+			"a power-up tournament bout runs the power-up rules at 40 lines")
+		var ptext := _overlay_text(game._overlay)
+		_check(ptext.contains("PASS & PLAY TOURNAMENT") and ptext.contains("POWER-UP") and ptext.contains("FINAL"),
+			"a power-up tournament handoff names the mode and round")
+		game.queue_free()
+		await _frames(2)
+
+	for m in Branding.MODES:
+		_check(SaveManager.leaderboard_for(m).size() == int(lb_before[m]),
+			"tournament runs leave the %s leaderboard untouched" % m)
+	_check(int(SaveManager.stats().get("games", 0)) == int(stats_before.get("games", 0)),
+		"tournament runs leave lifetime stats untouched")
+	_check(SaveManager.achieved_milestones() == ms_before, "tournament runs leave milestones untouched")
+	PartyManager.clear()
+	_check(not PartyManager.active and not PartyManager.tournament and PartyManager.bracket.is_empty(),
+		"clear resets the tournament state")
+	SaveManager.data = snapshot
+	SaveManager.save()
+
+
 # ------------------------------------------------------------ LAN contract
 
 func _test_lan_contract() -> void:
@@ -1613,8 +1872,10 @@ func _test_lan_contract() -> void:
 		"unknown discovery versions are ignored")
 	_check(NetPlay.parse_discovery_packet("BBGLOBBY|1|Host|2|0|0").is_empty(),
 		"invalid discovery ports are ignored")
-	_check(NetPlay.parse_discovery_packet(NetPlay.make_discovery_packet("Host", 9, true)).get("count", 0) == 4,
+	_check(NetPlay.parse_discovery_packet(NetPlay.make_discovery_packet("Host", 9, true)).get("count", 0) == 8,
 		"discovery player counts are clamped to the table size")
+	_check(NetPlay.parse_discovery_packet(NetPlay.make_discovery_packet("Host", 99, false)).get("count", 0) == 8,
+		"discovery player counts clamp at eight")
 
 	NetPlay.discovered.clear()
 	_check(NetPlay._parse_beacon(NetPlay.make_discovery_packet("Host", 2, false), "192.168.1.50"),
@@ -1705,11 +1966,314 @@ func _test_lan_contract() -> void:
 	NetPlay.leave(true)
 	_check(not NetPlay.session_active, "leaving a pending join closes the client")
 
+	# --- Tournament host flow (single process, simulated peers).
+	NetPlay.leave(true)
+	_check(NetPlay.host_game("Host", "versus", true), "host_game opens a LAN tournament lobby")
+	_check(NetPlay.session_active and NetPlay.is_host and NetPlay.tournament and NetPlay.match_mode == "versus",
+		"host owns the lobby, format flag and mode")
+	_check(bool(NetPlay._lobby_state().get("tournament", false)), "lobby state carries the tournament format")
+	for pid in [2, 3, 4]:
+		NetPlay.order.append(pid)
+		NetPlay.players[pid] = NetPlay._new_player(pid, "Guest %d" % pid, true)
+	_check(NetPlay.is_ready_to_start(), "four ready players can start a LAN tournament")
+	var tour_events := {"started": 0, "rounds": [], "ended": 0, "returned": 0}
+	var on_tour_started := func() -> void: tour_events["started"] += 1
+	var on_tour_round := func(idx: int) -> void: (tour_events["rounds"] as Array).append(idx)
+	var on_tour_ended := func() -> void: tour_events["ended"] += 1
+	var on_tour_returned := func() -> void: tour_events["returned"] += 1
+	NetPlay.match_started.connect(on_tour_started)
+	NetPlay.tour_round_started.connect(on_tour_round)
+	NetPlay.match_ended.connect(on_tour_ended)
+	NetPlay.returned_to_lobby.connect(on_tour_returned)
+	_check(NetPlay.start_match(), "host starts the LAN tournament")
+	_check(NetPlay.match_running and tour_events["started"] == 1, "LAN tournament start fires match_started")
+	_check(NetPlay.tournament and NetPlay.bracket_order.size() == 4
+		and (NetPlay.bracket.get("rounds", []) as Array).size() == 2,
+		"a four-player LAN tournament builds a two-round bracket")
+	_check(NetPlay.tournament_round_name() == "SEMIFINAL", "a four-player LAN tournament opens with the semifinals")
+	_check(NetPlay.bracket_lines().size() == 2, "LAN tournament bracket lines render both rounds")
+	_check(NetPlay.bracket_names().size() == 4, "LAN tournament names every bracket slot")
+	var host_m: Dictionary = NetPlay.tournament_match_for(1)
+	_check(bool(host_m.get("playing", false)) and int(host_m.get("opponent", 0)) > 0,
+		"the host is playing a semifinal")
+	_check(NetPlay.is_player_playing(1) and not NetPlay.is_player_eliminated(1),
+		"the host counts as playing and not eliminated")
+	_check(NetPlay.player_name_of(1) == "Host" and NetPlay.player_name_of(99) == "",
+		"LAN tournament resolves player names")
+	NetPlay.push_progress(12, 1500, false, 4.5)
+	_check(int(NetPlay.players[1]["lines"]) == 12, "tournament progress updates the host roster")
+	NetPlay.report_finish({"won": true, "lines": 40, "score": 9000, "elapsed": 61.0})
+	_check(NetPlay.local_finished and not NetPlay.match_over,
+		"finishing a bout first does not end the tournament")
+	_check(not bool(MatchRules.bracket_match(NetPlay.bracket, 0, int(host_m["match"]))["done"]),
+		"the bout waits for the opponent's result")
+	NetPlay.push_progress(0, 0, false, 99.0)
+	_check(int(NetPlay.players[1]["lines"]) == 40, "progress after finishing is ignored in a tournament")
+	var opp_pid := int(host_m["opponent"])
+	NetPlay._host_apply_finish(opp_pid, {"won": false, "lines": 10, "score": 500, "elapsed": 20.0})
+	_check(int(MatchRules.bracket_match(NetPlay.bracket, 0, int(host_m["match"]))["winner"])
+		== NetPlay.bracket_index_of(1), "the goal run wins the LAN semifinal")
+	_check(NetPlay.tour_round == 0 and not NetPlay.match_over and (tour_events["rounds"] as Array).is_empty(),
+		"the tournament waits for the other semifinal")
+	_check(NetPlay.is_player_eliminated(opp_pid) and not NetPlay.is_player_eliminated(1),
+		"the loser is eliminated and the host stays alive")
+	var other_m: Dictionary = {}
+	for mi in range(((NetPlay.bracket["rounds"] as Array)[0] as Array).size()):
+		var mm: Dictionary = MatchRules.bracket_match(NetPlay.bracket, 0, mi)
+		if mi != int(host_m["match"]) and not bool(mm.get("done", false)):
+			other_m = mm
+	_check(not other_m.is_empty(), "the other semifinal is still live")
+	var other_a := NetPlay.bracket_pid(int(other_m.get("a", -1)))
+	var other_b := NetPlay.bracket_pid(int(other_m.get("b", -1)))
+	NetPlay._host_apply_finish(other_a, {"won": false, "lines": 6, "score": 200, "elapsed": 14.0})
+	_check(NetPlay.tour_round == 0, "one result does not settle the other semifinal")
+	NetPlay._host_apply_finish(other_b, {"won": true, "lines": 40, "score": 7000, "elapsed": 44.0})
+	_check(NetPlay.tour_round == 1 and NetPlay.tournament_round_name() == "FINAL",
+		"both semifinals complete and the final begins")
+	_check(tour_events["rounds"] == [1], "tour_round_started fires for the final")
+	_check(int(NetPlay.players[1]["lines"]) == 0 and not bool(NetPlay.players[1]["finished"]),
+		"a new round gives every finalist fresh stats")
+	var final_m: Dictionary = NetPlay.tournament_match_for(1)
+	_check(bool(final_m.get("playing", false)) and int(final_m.get("opponent", 0)) == other_b,
+		"the host faces the other semifinal winner in the final")
+	_check(NetPlay.is_player_eliminated(other_a) and not NetPlay.is_player_eliminated(other_b),
+		"the losing semifinalist is out and the other winner is alive")
+	NetPlay.report_finish({"won": true, "lines": 40, "score": 11000, "elapsed": 52.0})
+	_check(not NetPlay.match_over, "the final waits for the second finalist")
+	NetPlay._host_apply_finish(other_b, {"won": false, "lines": 11, "score": 800, "elapsed": 30.0})
+	_check(NetPlay.match_over and NetPlay.champion_id == 1 and NetPlay.local_won,
+		"winning the final makes the host champion")
+	_check(NetPlay.champion_name() == "Host", "the LAN champion is named")
+	_check(tour_events["ended"] == 1, "match_ended fires once for the tournament")
+	_check(NetPlay.final_standings.size() == 4 and int(NetPlay.final_standings[0]["id"]) == 1
+		and int(NetPlay.final_standings[0]["rank"]) == 1 and bool(NetPlay.final_standings[0]["won"]),
+		"LAN tournament standings rank the champion first")
+	_check(NetPlay.final_standings.size() >= 2
+		and str(NetPlay.final_standings[1]["name"]) == NetPlay.player_name_of(other_b),
+		"the beaten finalist ranks second")
+	_check(MatchRules.bracket_is_complete(NetPlay.bracket) and NetPlay.is_player_eliminated(other_b),
+		"the finished tournament bracket is complete")
+	NetPlay.return_to_lobby()
+	_check(not NetPlay.match_running and NetPlay.tournament and NetPlay.bracket.is_empty()
+		and NetPlay.bracket_order.is_empty() and NetPlay.champion_id == 0,
+		"returning to the lobby keeps the tournament format and drops the bracket")
+	_check(int(NetPlay.players[1]["lines"]) == 0 and tour_events["returned"] == 1,
+		"returning to the lobby clears tournament stats")
+	NetPlay.match_started.disconnect(on_tour_started)
+	NetPlay.tour_round_started.disconnect(on_tour_round)
+	NetPlay.match_ended.disconnect(on_tour_ended)
+	NetPlay.returned_to_lobby.disconnect(on_tour_returned)
+	NetPlay.leave(true)
+	_check(not NetPlay.session_active, "leaving closes the tournament lobby")
+
 	NetPlay.match_started.disconnect(on_started)
 	NetPlay.match_ended.disconnect(on_ended)
 	NetPlay.returned_to_lobby.disconnect(on_returned)
 	NetPlay.lobby_changed.disconnect(on_lobby)
 	NetPlay.notice.disconnect(on_notice)
+
+
+# ------------------------------------------------- LAN tournament screen
+
+func _test_lan_tournament_screen() -> void:
+	print("\n[LAN tournament screen]")
+	SaveManager.set_setting("touch_controls", "keyboard")
+	var snapshot: Dictionary = SaveManager.data.duplicate(true)
+	var stats_before: Dictionary = SaveManager.stats().duplicate(true)
+	var lb_before := {}
+	for m in Branding.MODES:
+		lb_before[m] = SaveManager.leaderboard_for(m).size()
+	NetPlay.leave(true)
+	PartyManager.clear()
+
+	# --- Host plays through a four-player tournament to the title.
+	_check(NetPlay.host_game("Host", "versus", true), "host opens a 4-player LAN tournament")
+	for pid in [2, 3, 4]:
+		NetPlay.order.append(pid)
+		NetPlay.players[pid] = NetPlay._new_player(pid, "Guest %d" % pid, true)
+	_check(NetPlay.start_match(), "4-player LAN tournament starts")
+	var host_m: Dictionary = NetPlay.tournament_match_for(1)
+	_check(not host_m.is_empty() and bool(host_m.get("playing", false)), "the host is in a live semifinal")
+	if host_m.is_empty():
+		NetPlay.leave(true)
+		return
+	var game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "LAN tournament game screen loaded")
+		NetPlay.leave(true)
+		return
+	await _frames(2)
+	_check(game._lan and not game._party, "LAN game screen runs in LAN mode")
+	_check(game.mode == "champions" and game._goal() == 40, "LAN tournament bout uses the 40-line race goal")
+	_check(game.state == "playing" and game._lan_overlay_kind == "",
+		"a playing host starts the bout without an overlay")
+	var top_text := ""
+	for label in _all_labels(game):
+		if label.text.begins_with("LAN TOURNAMENT"):
+			top_text = label.text
+	_check(top_text.contains("SEMIFINAL") and top_text.contains("VERSUS") and top_text.contains("Host"),
+		"top bar names the tournament round, mode and player")
+	_check(game._lan_players_box != null and game._lan_players_box.get_child_count() == 4,
+		"LAN panel lists all four tournament players")
+	var panel_text := ""
+	if game._lan_players_box != null:
+		for label in _all_labels(game._lan_players_box):
+			panel_text += label.text + "\n"
+	_check(panel_text.contains("Host (YOU)") and panel_text.contains("/40"),
+		"LAN panel marks the local player and the 40-line goal")
+
+	# Host finishes first: waiting panel while the opponent still runs.
+	game.lines = 40
+	game.score = 8000
+	game.elapsed = 55.0
+	game._win_game()
+	await _frames(2)
+	_check(game.state == "won" and NetPlay.local_finished, "the finished host run is reported to the LAN session")
+	_check(game._lan_overlay_kind == "waiting", "finishing a bout opens the tournament waiting panel")
+	var wait_text := _overlay_text(game._overlay)
+	_check(wait_text.contains("GOAL REACHED!") and wait_text.contains("Waiting for"),
+		"waiting panel says the run is done and waits for the opponent")
+	_check(wait_text.contains("SEMIFINAL") and wait_text.contains("BRACKET"),
+		"waiting panel shows the round and the bracket")
+	_check(wait_text.contains("LEAVE MATCH"), "waiting panel offers LEAVE MATCH")
+	var opp_pid := int(host_m.get("opponent", 0))
+	NetPlay._host_apply_finish(opp_pid, {"won": false, "lines": 9, "score": 400, "elapsed": 20.0})
+	await _frames(2)
+	_check(not NetPlay.match_over and NetPlay.tour_round == 0 and NetPlay.is_player_eliminated(opp_pid),
+		"the host advances and the beaten opponent is eliminated")
+	wait_text = _overlay_text(game._overlay)
+	_check(wait_text.contains("BOUT WON") and wait_text.contains("SEMIFINAL"),
+		"waiting panel says the bout was won and the semifinal is still running")
+	_check(wait_text.contains("BRACKET"), "waiting panel keeps showing the bracket after the bout")
+
+	# The other semifinal finishes: a new round starts and reloads the host's run.
+	var other_m: Dictionary = {}
+	for mi in range(((NetPlay.bracket["rounds"] as Array)[0] as Array).size()):
+		var mm: Dictionary = MatchRules.bracket_match(NetPlay.bracket, 0, mi)
+		if mi != int(host_m["match"]) and not bool(mm.get("done", false)):
+			other_m = mm
+	var other_a := NetPlay.bracket_pid(int(other_m.get("a", -1)))
+	var other_b := NetPlay.bracket_pid(int(other_m.get("b", -1)))
+	NetPlay._host_apply_finish(other_a, {"won": false, "lines": 6, "score": 200, "elapsed": 14.0})
+	NetPlay._host_apply_finish(other_b, {"won": true, "lines": 40, "score": 7000, "elapsed": 44.0})
+	await _frames(2)
+	_check(NetPlay.tour_round == 1 and NetPlay.tournament_round_name() == "FINAL",
+		"the other semifinal decides the finalists")
+	_check(game._lan_reloading and game._lan_ended and not game._overlay.visible,
+		"a playing host reloads the game scene for the final")
+	_check(int(NetPlay.players[1]["lines"]) == 0, "the final starts with fresh stats")
+	game.queue_free()
+	await _frames(2)
+
+	game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "LAN final game screen loaded")
+		NetPlay.leave(true)
+		return
+	await _frames(2)
+	_check(game._lan and game.state == "playing" and game._lan_overlay_kind == "",
+		"the reloaded final starts a fresh run straight away")
+	top_text = ""
+	for label in _all_labels(game):
+		if label.text.begins_with("LAN TOURNAMENT"):
+			top_text = label.text
+	_check(top_text.contains("FINAL") and top_text.contains("Host"), "the reloaded top bar names the final and host")
+	var final_m: Dictionary = NetPlay.tournament_match_for(1)
+	_check(int(final_m.get("opponent", 0)) == other_b, "the final opponent is the other semifinal winner")
+
+	# Host wins the final: the tournament ends with the champion overlay.
+	game.lines = 40
+	game.score = 12000
+	game.elapsed = 50.0
+	game._win_game()
+	await _frames(2)
+	_check(game._lan_overlay_kind == "waiting" and not NetPlay.match_over,
+		"the final waits for the second finalist's run")
+	NetPlay._host_apply_finish(other_b, {"won": false, "lines": 11, "score": 800, "elapsed": 30.0})
+	await _frames(2)
+	_check(NetPlay.match_over and NetPlay.champion_id == 1 and NetPlay.local_won,
+		"the host is the LAN tournament champion")
+	_check(game._lan_overlay_kind == "final" and game._lan_ended, "the tournament ends on the final overlay")
+	var final_text := _overlay_text(game._overlay)
+	_check(final_text.contains("TOURNAMENT CHAMPION!") and final_text.contains("last player standing"),
+		"host champion overlay crowns the local player")
+	_check(final_text.contains("FINAL") and final_text.contains("BRACKET")
+		and final_text.contains("FINAL STANDINGS"), "champion overlay shows the bracket and final standings")
+	_check(final_text.contains("BACK TO LOBBY") and not final_text.contains("LEAVE MATCH"),
+		"host champion overlay offers BACK TO LOBBY")
+	_check(NetPlay.final_standings.size() == 4 and str(NetPlay.final_standings[0]["name"]) == "Host",
+		"final standings list all four players with the host first")
+	panel_text = ""
+	for label in _all_labels(game._lan_players_box):
+		panel_text += label.text + "\n"
+	_check(panel_text.contains("CHAMP") and panel_text.contains("OUT"),
+		"LAN panel marks the champion and eliminated players")
+	game._lan_back_to_lobby()
+	await _frames(2)
+	_check(not NetPlay.match_running and NetPlay.tournament and NetPlay.bracket.is_empty(),
+		"BACK TO LOBBY returns to the tournament lobby with the format kept")
+	_check(not game._overlay.visible, "the final overlay closes on the way back to the lobby")
+	game.queue_free()
+	await _frames(2)
+	NetPlay.leave(true)
+
+	# --- A device that is not playing waits on the tournament panel.
+	_check(NetPlay.host_game("Host", "versus", true), "host opens a 3-player LAN tournament")
+	for pid in [2, 3]:
+		NetPlay.order.append(pid)
+		NetPlay.players[pid] = NetPlay._new_player(pid, "Guest %d" % pid, true)
+	_check(NetPlay.start_match(), "3-player LAN tournament starts")
+	var first_info: Dictionary = NetPlay.tournament_match_for(1)
+	if bool(first_info.get("bye", false)):
+		# The host drew the first-round bye: the board stays frozen.
+		game = await _spawn_game("champions")
+		if game is GameScreen:
+			await _frames(2)
+			_check(game.state == "paused" and game._lan_overlay_kind == "waiting",
+				"a bye host waits with the board frozen")
+			var bye_text := _overlay_text(game._overlay)
+			_check(bye_text.contains("BYE — THROUGH!") and bye_text.contains("SEMIFINAL")
+				and bye_text.contains("BRACKET"), "bye panel explains the bye and shows the bracket")
+			_check(not NetPlay.is_player_playing(1), "the bye host is not playing this round")
+			game.queue_free()
+			await _frames(2)
+		else:
+			_check(false, "bye host game screen loaded")
+	else:
+		# The host plays the only live bout: lose it and wait as eliminated.
+		game = await _spawn_game("champions")
+		if game is GameScreen:
+			await _frames(2)
+			_check(game.state == "playing", "a playing host starts the only live bout")
+			game.lines = 5
+			game.score = 100
+			game.elapsed = 12.0
+			game._game_over()
+			await _frames(2)
+			var opp2 := int(first_info.get("opponent", 0))
+			NetPlay._host_apply_finish(opp2, {"won": true, "lines": 40, "score": 5000, "elapsed": 40.0})
+			await _frames(2)
+			_check(NetPlay.tour_round == 1 and not NetPlay.is_player_playing(1),
+				"the beaten host is not playing the final")
+			_check(game._lan_overlay_kind == "waiting" and not game._lan_reloading,
+				"the beaten host waits on the tournament panel instead of reloading")
+			var elim_text := _overlay_text(game._overlay)
+			_check(elim_text.contains("ELIMINATED") and elim_text.contains("Knocked out in the SEMIFINAL"),
+				"eliminated panel explains the knockout")
+			_check(elim_text.contains("BRACKET") and elim_text.contains("LEAVE MATCH"),
+				"eliminated panel shows the bracket and LEAVE MATCH")
+			game.queue_free()
+			await _frames(2)
+		else:
+			_check(false, "eliminated host game screen loaded")
+	NetPlay.leave(true)
+	for m in Branding.MODES:
+		_check(SaveManager.leaderboard_for(m).size() == int(lb_before[m]),
+			"LAN tournament runs leave the %s leaderboard untouched" % m)
+	_check(int(SaveManager.stats().get("games", 0)) == int(stats_before.get("games", 0)),
+		"LAN tournament runs leave lifetime stats untouched")
+	SaveManager.data = snapshot
+	SaveManager.save()
 
 
 # -------------------------------------------------------- multiplayer lobby
@@ -1740,11 +2304,29 @@ func _test_multiplayer_lobby() -> void:
 			lan_tab_found = true
 	_check(lan_tab_found, "lobby has a LAN tab on desktop")
 	_check(buttons.has("VERSUS") and buttons.has("POWER-UP"), "lobby offers Versus and Power-Up modes")
+	_check(buttons.has("RACE") and buttons.has("TOURNAMENT"), "lobby offers Race and Tournament formats")
 	_check(buttons.has("START PASS & PLAY"), "lobby has a start button for Pass & Play")
+	var all_count_buttons := true
+	for n in [2, 3, 4, 5, 6, 7, 8]:
+		if not buttons.has(str(n)):
+			all_count_buttons = false
+	_check(all_count_buttons, "lobby has a player-count button for 2 through 8 players")
+	var lobby_sub := ""
+	for label in _all_labels(lobby):
+		if label.text.contains("2–8 players") and label.text.contains("no garbage attacks"):
+			lobby_sub = label.text
+	_check(lobby._screen_title() == "MULTIPLAYER · 2–8 PLAYERS", "lobby screen title announces 2–8 players")
+	_check(not lobby_sub.is_empty(), "lobby tagline says 2–8 players, 40 lines and no garbage")
 	var fields := lobby.find_children("*", "LineEdit", true, false)
 	_check(fields.size() == 2, "Pass & Play starts with two name fields")
 	_check(fields.size() >= 1 and (fields[0] as LineEdit).text == "Lobby Tester",
 		"first name field is prefilled with the saved player name")
+	lobby._set_party_count(8)
+	await _frames(2)
+	fields = lobby.find_children("*", "LineEdit", true, false)
+	_check(fields.size() == 8, "choosing 8 players shows eight name fields")
+	_check(lobby.get("_party_names") != null and (lobby.get("_party_names") as Array).size() == 8,
+		"the lobby stores eight Pass & Play name slots")
 	lobby._set_party_count(4)
 	await _frames(2)
 	fields = lobby.find_children("*", "LineEdit", true, false)
@@ -1755,6 +2337,22 @@ func _test_multiplayer_lobby() -> void:
 	var rules_label: Label = lobby.get("_mode_rules_label")
 	_check(rules_label != null and rules_label.text.contains("power-up"),
 		"Power-Up rules text is shown")
+	lobby._set_match_format(true)
+	await _frames(2)
+	_check(bool(lobby.get("_tournament_mode")), "lobby switches to Tournament format")
+	rules_label = lobby.get("_mode_rules_label")
+	_check(rules_label != null and rules_label.text.contains("Single-elimination knockout")
+		and rules_label.text.contains("2–8 players") and rules_label.text.contains("power-up"),
+		"Tournament rules text covers the bracket and keeps the Power-Up mode rules")
+	buttons.clear()
+	for b in lobby.find_children("*", "Button", true, false):
+		if b is Button:
+			buttons[str(b.text)] = b
+	_check(buttons.has("START TOURNAMENT") and not buttons.has("START PASS & PLAY"),
+		"Tournament format renames the start button to START TOURNAMENT")
+	lobby._set_match_format(false)
+	await _frames(2)
+	_check(not bool(lobby.get("_tournament_mode")), "lobby switches back to Race format")
 	lobby._set_match_mode("versus")
 	await _frames(2)
 	_check(str(lobby.get("_match_mode")) == "versus", "lobby switches back to Versus mode")
@@ -1767,16 +2365,30 @@ func _test_multiplayer_lobby() -> void:
 			buttons[str(b.text)] = b
 	_check(buttons.has("HOST GAME") and buttons.has("JOIN GAME"), "LAN tab has host and join cards")
 	_check(buttons.has("VERSUS") and buttons.has("POWER-UP"), "LAN host card offers both modes")
+	_check(buttons.has("RACE") and buttons.has("TOURNAMENT"), "LAN host card offers Race and Tournament formats")
+	var lan_tab_text := ""
+	for label in _all_labels(lobby):
+		lan_tab_text += label.text + "\n"
+	_check(lan_tab_text.contains("up to 8 players"), "LAN tab note mentions up to 8 players")
+	# Host the LAN lobby in Tournament + Power-Up format.
+	lobby._set_match_format(true)
+	await _frames(2)
+	lobby._set_match_mode("powerup")
+	await _frames(2)
 
 	lobby._host_lan()
 	await _frames(3)
 	_check(NetPlay.session_active and NetPlay.is_host, "HOST GAME opens a LAN lobby")
+	_check(NetPlay.tournament and NetPlay.match_mode == "powerup",
+		"HOST GAME carries the chosen Tournament and Power-Up format")
 	buttons.clear()
 	for b in lobby.find_children("*", "Button", true, false):
 		if b is Button:
 			buttons[str(b.text)] = b
 	_check(buttons.has("START MATCH") and buttons.has("LEAVE LOBBY"),
 		"connected lobby shows START MATCH and LEAVE LOBBY")
+	_check(buttons.has("RACE") and buttons.has("TOURNAMENT"),
+		"connected host lobby keeps the Race and Tournament toggles")
 	_check(buttons.has("START MATCH") and (buttons["START MATCH"] as Button).disabled,
 		"START MATCH is disabled with one player")
 	var lobby_text := ""
@@ -1784,7 +2396,7 @@ func _test_multiplayer_lobby() -> void:
 		lobby_text += label.text + "\n"
 	_check(lobby_text.contains("Lobby Tester") and lobby_text.contains("HOST"),
 		"lobby roster lists the host")
-	_check(lobby_text.contains("1 / 4 players"), "lobby shows the player count")
+	_check(lobby_text.contains("1 / 8 players"), "lobby shows the player count out of eight")
 	_check(lobby_text.contains("UDP") and (lobby_text.contains("Join address")
 		or lobby_text.contains("Join port")), "host lobby shows the join address or UDP port")
 
@@ -1807,9 +2419,20 @@ func _test_multiplayer_lobby() -> void:
 			buttons[str(b.text)] = b
 	_check(buttons.has("START MATCH") and not (buttons["START MATCH"] as Button).disabled,
 		"START MATCH enables once the guest is ready")
+	lobby._set_match_mode("versus")
+	await _frames(2)
+	_check(NetPlay.match_mode == "versus", "host mode change updates the LAN session")
 	lobby._set_match_mode("powerup")
 	await _frames(2)
-	_check(NetPlay.match_mode == "powerup", "host mode change updates the LAN session")
+	_check(NetPlay.match_mode == "powerup", "host mode change back to Power-Up updates the LAN session")
+	lobby._set_match_format(false)
+	await _frames(2)
+	_check(not NetPlay.tournament and not bool(lobby.get("_tournament_mode")),
+		"host format change to Race updates the LAN session")
+	lobby._set_match_format(true)
+	await _frames(2)
+	_check(NetPlay.tournament and bool(lobby.get("_tournament_mode")),
+		"host format change to Tournament updates the LAN session")
 	lobby._leave_lan()
 	await _frames(3)
 	_check(not NetPlay.session_active, "LEAVE LOBBY closes the LAN session")

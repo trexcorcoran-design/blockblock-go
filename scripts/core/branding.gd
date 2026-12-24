@@ -15,8 +15,8 @@ const NAME := "blockblockgo"
 const SUBTITLE := "FALLING-BLOCK ARCADE"
 const FULL_NAME := "blockblockgo"
 const TAGLINE := "STACK · SURVIVE · GO"
-const VERSION := "1.3.0"
-const VERSION_TAG := "v1.3.0"
+const VERSION := "1.4.0"
+const VERSION_TAG := "v1.4.0"
 
 ## Update source: the public GitHub repository whose Releases page publishes
 ## blockblockgo updates. The update checker reads /releases/latest from here.
@@ -37,16 +37,17 @@ const LEGACY_SAVE_PATH := "user://tetris_champions_save.json"
 ## Copyright / attribution line shown in footers and the credits screen.
 const DISCLAIMER := "Independently developed. Not affiliated with or endorsed by The Tetris Company."
 
-## Every playable mode, in menu order.
-const MODES: Array[String] = ["champions", "classic", "impossible", "powerup"]
+## Every solo playable mode, in menu order. Power-Up is a multiplayer-only mode
+## from 1.4.0 on (see MatchRules.MODES); its labels stay below for the
+## multiplayer lobby and HUD, but it has no solo leaderboard, stats or win goal.
+const MODES: Array[String] = ["champions", "classic", "impossible"]
 
-## Lines needed to win a run. Reaching the goal ends the run with a victory
-## screen where the player records a name on the local leaderboard.
+## Lines needed to win a solo run. Reaching the goal ends the run with a
+## victory screen where the player records a name on the local leaderboard.
 const WIN_LINES := {
 	"champions": 150,
 	"classic": 150,
 	"impossible": 50,
-	"powerup": 100,
 }
 
 
@@ -70,7 +71,7 @@ static func mode_name(mode: String) -> String:
 		"impossible":
 			return "Impossible Edition"
 		"powerup":
-			return "Power-Up Edition"
+			return "Power-Up"
 	return mode.capitalize()
 
 

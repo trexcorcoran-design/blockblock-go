@@ -107,13 +107,6 @@ func _build_content() -> void:
 	classic.pressed.connect(_start.bind("classic"))
 	mode_row.add_child(classic)
 
-	var powerup := Ui.button("POWER-UP EDITION", 20, false, 240)
-	powerup.custom_minimum_size = Vector2(240, 52)
-	powerup.add_theme_color_override("font_color", Ui.ORANGE)
-	powerup.add_theme_color_override("font_hover_color", Ui.ORANGE)
-	powerup.pressed.connect(_start.bind("powerup"))
-	mode_row.add_child(powerup)
-
 	var impossible := Ui.button("IMPOSSIBLE EDITION", 20, false, 240)
 	impossible.custom_minimum_size = Vector2(240, 52)
 	impossible.add_theme_color_override("font_color", Ui.BAD)
@@ -122,8 +115,8 @@ func _build_content() -> void:
 	mode_row.add_child(impossible)
 
 	var hint := Ui.label(
-		"Power-Up: 100-line goal, a new power-up every line clear · Impossible: 50 lines, rising garbage · "
-		+ "Multiplayer: 2–4 players, no garbage attacks", 12, Ui.MUTED)
+		"Power-Up is multiplayer-only: 2–8 players, a new power-up every line clear · "
+		+ "Tournament: 2–8 players, random 1v1 knockout bracket · Impossible: 50 lines, rising garbage", 12, Ui.MUTED)
 	hint.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

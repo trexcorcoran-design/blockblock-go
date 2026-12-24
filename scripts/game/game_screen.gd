@@ -21,7 +21,9 @@ const MODE_CLASSIC := "classic"
 const MODE_CHAMPIONS := "champions"
 const MODE_IMPOSSIBLE := "impossible"
 const MODE_POWERUP := "powerup"
-const SOLO_MODES: Array[String] = [MODE_CLASSIC, MODE_CHAMPIONS, MODE_IMPOSSIBLE, MODE_POWERUP]
+## Solo modes. Power-Up is multiplayer-only from 1.4.0 on: a solo start with
+## start_mode = "powerup" falls back to Champions Edition.
+const SOLO_MODES: Array[String] = [MODE_CLASSIC, MODE_CHAMPIONS, MODE_IMPOSSIBLE]
 
 const CLASSIC_FIELD_W := 10
 const CLASSIC_FIELD_H := 20
@@ -143,6 +145,9 @@ var _lan_overlay_kind := ""   # "" | "waiting" | "final" | "ended"
 var _lan_overlay_message := ""
 var _lan_finished_sig := ""
 var _lan_ended := false
+## Set while a LAN tournament round switch is reloading this scene, so the
+## result handler does not redraw a waiting overlay over the reload.
+var _lan_reloading := false
 var _party_handoff := false
 
 # Victory / finish overlays and local leaderboard name entry.
@@ -234,9 +239,17 @@ func _ready() -> void:
 		NetPlay.match_ended.connect(_on_net_match_ended)
 		NetPlay.session_ended.connect(_on_net_session_ended)
 		NetPlay.returned_to_lobby.connect(_on_net_returned_to_lobby)
+		NetPlay.tour_round_started.connect(_on_net_tour_round)
 	_start_game()
 	if _party:
 		call_deferred("_show_party_handoff")
+	elif _lan and NetPlay.tournament and not NetPlay.is_player_playing(NetPlay.local_id()):
+		# Bye, already eliminated, or waiting for an opponent in this round:
+		# the board stays frozen behind the tournament waiting panel.
+		state = "paused"
+		_lan_overlay_kind = "waiting"
+		_show_lan_overlay()
+		_update_lan_panel()
 
 
 func _exit_tree() -> void:
@@ -440,15 +453,24 @@ func _build_ui() -> void:
 		mode_label = "IMPOSSIBLE EDITION - rising garbage"
 		mode_color = Ui.BAD
 	elif _powerups():
-		mode_label = "POWER-UP EDITION - clear lines for power-ups"
+		mode_label = "POWER-UP - clear lines for power-ups"
 		mode_color = Ui.ORANGE
 	if _party:
-		mode_label = "PASS & PLAY · %s · %s (%d/%d)" % [
-			MatchRules.mode_title(PartyManager.mode), _player_label,
-			PartyManager.turn + 1, PartyManager.players.size()]
+		if PartyManager.tournament:
+			mode_label = "PASS & PLAY TOURNAMENT · %s · %s · %s" % [
+				PartyManager.tournament_round_name(), MatchRules.mode_title(PartyManager.mode),
+				_player_label]
+		else:
+			mode_label = "PASS & PLAY · %s · %s (%d/%d)" % [
+				MatchRules.mode_title(PartyManager.mode), _player_label,
+				PartyManager.turn + 1, PartyManager.players.size()]
 		mode_color = Ui.GOLD
 	elif _lan:
-		mode_label = "LAN %s · %s" % [MatchRules.mode_title(NetPlay.match_mode), _player_label]
+		if NetPlay.tournament:
+			mode_label = "LAN TOURNAMENT · %s · %s · %s" % [
+				NetPlay.tournament_round_name(), MatchRules.mode_title(NetPlay.match_mode), _player_label]
+		else:
+			mode_label = "LAN %s · %s" % [MatchRules.mode_title(NetPlay.match_mode), _player_label]
 		mode_color = Ui.GOLD
 	top_row.add_child(Ui.label(mode_label, 16, mode_color))
 	var top_spacer := Control.new()
@@ -1722,7 +1744,8 @@ func _toggle_pause() -> void:
 		state = "paused"
 		_release_touch()
 		_build_pause_overlay()
-	elif state == "paused" and not _party_handoff:
+	elif state == "paused" and not _party_handoff and not (_lan and _lan_overlay_kind != ""):
+		# A LAN tournament waiting panel is not a pause menu: ESC cannot resume it.
 		state = "playing"
 		_move_dir = 0
 		_move_timer = 0.0
@@ -2151,7 +2174,7 @@ func _leave_finish(retry: bool) -> void:
 func _build_lan_panel(parent: VBoxContainer) -> void:
 	var panel := Ui.panel()
 	var box := Ui.vbox(4)
-	box.add_child(Ui.section("OPPONENTS", 13))
+	box.add_child(Ui.section("TOURNAMENT" if NetPlay.tournament else "OPPONENTS", 13))
 	_lan_players_box = Ui.vbox(3)
 	box.add_child(_lan_players_box)
 	panel.add_child(box)
@@ -2166,6 +2189,9 @@ func _update_lan_panel() -> void:
 		child.queue_free()
 	var me := NetPlay.local_id()
 	var target := NetPlay.goal if NetPlay.goal > 0 else MatchRules.GOAL
+	# Tournaments (up to 8 entrants) and big lobbies use one compact line per
+	# player so the left column never overflows the 720 px reference height.
+	var compact := NetPlay.tournament or NetPlay.order.size() > 4
 	for id in NetPlay.order:
 		if not NetPlay.players.has(id):
 			continue
@@ -2174,16 +2200,39 @@ func _update_lan_panel() -> void:
 		var name_text := str(p.get("name", "PLAYER"))
 		if is_me:
 			name_text += " (YOU)"
+		var suffix := ""
+		var gold := bool(p.get("won", false))
+		if NetPlay.tournament:
+			var info := NetPlay.tournament_match_for(int(id))
+			if NetPlay.match_over:
+				suffix = " · CHAMP" if NetPlay.champion_id == int(id) else " · OUT"
+				gold = NetPlay.champion_id == int(id)
+			elif info.is_empty():
+				suffix = " · OUT"
+			elif bool(info.get("bye", false)):
+				suffix = " · BYE"
+			elif bool(info.get("lost_match", false)):
+				suffix = " · OUT"
+			elif bool(info.get("won_match", false)):
+				suffix = " · WON"
+				gold = true
+			elif bool(p.get("finished", false)):
+				suffix = " · DONE"
 		elif bool(p.get("won", false)):
-			name_text += " · WON"
+			suffix = " · WON"
 		elif bool(p.get("finished", false)):
-			name_text += " · OUT"
-		var color := Ui.ACCENT if is_me else (Ui.GOLD if bool(p.get("won", false)) else Ui.TEXT)
-		var row := Ui.label(name_text.left(18), 11, color)
-		row.clip_text = true
-		_lan_players_box.add_child(row)
-		_lan_players_box.add_child(Ui.label("%d/%d · %s" % [
-			int(p.get("lines", 0)), target, Ui.fmt(int(p.get("score", 0)))], 11, Ui.MUTED))
+			suffix = " · OUT"
+		var color := Ui.ACCENT if is_me else (Ui.GOLD if gold else Ui.TEXT)
+		if compact:
+			var rowc := Ui.label("%s%s  %d/%d" % [name_text.left(13), suffix, int(p.get("lines", 0)), target], 11, color)
+			rowc.clip_text = true
+			_lan_players_box.add_child(rowc)
+		else:
+			var row := Ui.label(name_text.left(18) + suffix, 11, color)
+			row.clip_text = true
+			_lan_players_box.add_child(row)
+			_lan_players_box.add_child(Ui.label("%d/%d · %s" % [
+				int(p.get("lines", 0)), target, Ui.fmt(int(p.get("score", 0)))], 11, Ui.MUTED))
 
 
 ## Live standings derived from the LAN roster (final standings come from NetPlay).
@@ -2209,6 +2258,17 @@ func _lan_sig() -> String:
 			var p: Dictionary = NetPlay.players[id]
 			parts.append("%d:%s:%s:%d" % [int(id), str(p.get("finished", false)),
 				str(p.get("won", false)), int(p.get("rank", 0))])
+	if NetPlay.tournament:
+		var wins: Array[String] = []
+		var rounds: Array = NetPlay.bracket.get("rounds", [])
+		for r in range(rounds.size()):
+			var list: Array = rounds[r]
+			for mi in range(list.size()):
+				var m: Dictionary = list[mi]
+				if bool(m.get("done", false)):
+					wins.append("%d.%d=%d" % [r, mi, int(m.get("winner", -1))])
+		parts.append("t%d:[%s]:%d:%s" % [NetPlay.tour_round, ",".join(wins),
+			NetPlay.champion_id, str(NetPlay.match_over)])
 	return ",".join(parts)
 
 
@@ -2258,6 +2318,10 @@ func _show_party_handoff() -> void:
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_overlay.add_child(dim)
 
+	if PartyManager.tournament:
+		_show_tour_handoff_body()
+		return
+
 	var center := _finish_center()
 	var panel := Ui.panel(Color("111b30"), 18, 26)
 	panel.custom_minimum_size = Vector2(600, 0)
@@ -2299,6 +2363,70 @@ func _show_party_handoff() -> void:
 	start.grab_focus()
 
 
+## Handoff panel for a Pass & Play tournament bout: who plays now, against
+## whom, which round, and (for the second run of a bout) the mark to beat.
+func _show_tour_handoff_body() -> void:
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(700, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(8)
+	panel.add_child(box)
+
+	box.add_child(Ui.title("PASS & PLAY TOURNAMENT", 20, Ui.GOLD))
+	box.add_child(Ui.title("%s · %s" % [PartyManager.tournament_round_name(),
+		MatchRules.mode_title(PartyManager.mode)], 16, Ui.ACCENT))
+	box.add_child(Ui.title(PartyManager.current_player(), 42, Ui.TEXT))
+
+	var opponent := PartyManager.tournament_opponent_name()
+	var sub_text := "Last player standing · %d–%d players" % [MatchRules.MIN_PLAYERS, MatchRules.MAX_PLAYERS]
+	if not opponent.is_empty():
+		var vs := "Round %d of %d · %s vs %s · first to %d lines" % [
+			PartyManager.round_index + 1, PartyManager.bracket_rounds(), PartyManager.current_player(),
+			opponent, PartyManager.goal]
+		if PartyManager.leg == 0:
+			vs += "\nYou run first — set the mark for %s." % opponent.left(18)
+		else:
+			var first_run := PartyManager.first_leg_result()
+			vs += "\nBeat the mark — %s: %s" % [
+				opponent.left(18), _bout_run_text(first_run) if not first_run.is_empty() else "no result"]
+		sub_text = vs
+	var sub := Ui.wrapped(sub_text, 15, Ui.ACCENT)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.custom_minimum_size = Vector2(620, 0)
+	box.add_child(sub)
+	var rules := Ui.wrapped(MatchRules.mode_rules(PartyManager.mode), 13, Ui.MUTED)
+	rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rules.custom_minimum_size = Vector2(620, 0)
+	box.add_child(rules)
+
+	var lines := PartyManager.bracket_lines()
+	if not lines.is_empty():
+		box.add_child(Ui.spacer(2))
+		box.add_child(Ui.section("BRACKET", 13))
+		for line in lines:
+			var ll := Ui.wrapped(line, 12, Ui.MUTED)
+			ll.custom_minimum_size = Vector2(620, 0)
+			box.add_child(ll)
+
+	box.add_child(Ui.spacer(4))
+	var start := Ui.button("START MY RUN", 22)
+	start.pressed.connect(_begin_party_turn)
+	box.add_child(start)
+	var quit := Ui.button("LEAVE TOURNAMENT", 18, false)
+	quit.pressed.connect(_leave_multiplayer)
+	box.add_child(quit)
+	start.grab_focus()
+
+
+## "40 lines · 12,345 points · 01:23 · GOAL" style one-line summary of a run.
+func _bout_run_text(result: Dictionary) -> String:
+	var tail := "GOAL" if bool(result.get("won", false)) else "no goal"
+	return "%d lines · %s points · %s · %s" % [
+		int(result.get("lines", 0)), _num(int(result.get("score", 0))),
+		_clock(float(result.get("elapsed", 0.0))), tail]
+
+
 ## Unfreezes the board once the current party player is ready.
 func _begin_party_turn() -> void:
 	if not _party or state != "paused":
@@ -2322,6 +2450,10 @@ func _show_party_result(won: bool) -> void:
 	dim.color = Color(0.02, 0.04, 0.09, 0.9)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_overlay.add_child(dim)
+
+	if PartyManager.tournament:
+		_show_tour_result(won)
+		return
 
 	var last := PartyManager.is_last_turn()
 	var standings: Array = PartyManager.standings() if last else []
@@ -2382,6 +2514,127 @@ func _show_party_result(won: bool) -> void:
 		go.grab_focus()
 
 
+## Tournament result panel. Three shapes:
+##  * final just decided   -> champion presentation, bracket, standings, rematch;
+##  * first run of a bout  -> hand the device to the opponent for the second run;
+##  * second run finished  -> bout verdict and the next match on the bracket.
+func _show_tour_result(_won: bool) -> void:
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(680, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(8)
+	panel.add_child(box)
+
+	var summary := Ui.label("%d lines · %s points · %s" % [lines, _num(score), _clock(elapsed)], 15, Ui.TEXT)
+	summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	if PartyManager.tournament_complete():
+		var champ := PartyManager.champion_name()
+		box.add_child(Ui.title("TOURNAMENT CHAMPION!", 22, Ui.ACCENT))
+		box.add_child(Ui.title("%s WINS!" % champ.left(18).to_upper(), 40, Ui.GOLD))
+		box.add_child(summary)
+		box.add_child(Ui.spacer(2))
+		var head := Ui.section("BRACKET", 13)
+		head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(head)
+		for line in PartyManager.bracket_lines():
+			var bl := Ui.wrapped(line, 12, Ui.MUTED)
+			bl.custom_minimum_size = Vector2(620, 0)
+			box.add_child(bl)
+		var shead := Ui.section("FINAL STANDINGS", 13)
+		shead.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(shead)
+		_add_standings(box, PartyManager.tournament_standings())
+		box.add_child(Ui.spacer(4))
+		var actions := Ui.hbox(10)
+		actions.alignment = BoxContainer.ALIGNMENT_CENTER
+		box.add_child(actions)
+		var rematch := Ui.button("REMATCH", 18, true, 220)
+		rematch.custom_minimum_size = Vector2(220, 46)
+		rematch.pressed.connect(_party_rematch)
+		actions.add_child(rematch)
+		var menu := Ui.button("LEAVE TOURNAMENT", 18, false, 220)
+		menu.custom_minimum_size = Vector2(220, 46)
+		menu.pressed.connect(_leave_multiplayer)
+		actions.add_child(menu)
+		rematch.grab_focus()
+		return
+
+	if PartyManager.leg == 0:
+		# First run of the bout: hand the device over to the opponent.
+		box.add_child(Ui.title("GOAL REACHED!" if _won else "TOPPED OUT", 36, Ui.GOLD if _won else Ui.BAD))
+		box.add_child(Ui.title("%s — RUN COMPLETE" % PartyManager.current_player().left(18), 20, Ui.ACCENT))
+		box.add_child(summary)
+		var opp := PartyManager.tournament_opponent_name()
+		var first_run := PartyManager.first_leg_result()
+		var mark_line := "Set the mark for %s: %s" % [
+			opp.left(18), _bout_run_text(first_run) if not first_run.is_empty() else "no result"]
+		var ml := Ui.label(mark_line, 15, Ui.MUTED)
+		ml.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(ml)
+		var nxt := Ui.label("Next up: %s · %s" % [opp.left(18), PartyManager.tournament_round_name()], 18, Ui.GOLD)
+		nxt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(nxt)
+		box.add_child(Ui.spacer(4))
+		var go := Ui.button("PASS TO %s" % opp.left(16).to_upper(), 22)
+		go.pressed.connect(_party_next_turn)
+		box.add_child(go)
+		var quit := Ui.button("LEAVE TOURNAMENT", 18, false)
+		quit.pressed.connect(_leave_multiplayer)
+		box.add_child(quit)
+		go.grab_focus()
+		return
+
+	# Second run of the bout: the winner has already been carried forward.
+	var rec: Dictionary = {}
+	if not PartyManager.match_history.is_empty():
+		rec = PartyManager.match_history.back()
+	var winner_name := str(rec.get("winner_name", PartyManager.current_player()))
+	var first: Dictionary = rec.get("first", {})
+	var second: Dictionary = rec.get("second", {})
+	var a_name := str(first.get("name", "PLAYER A"))
+	var b_name := str(second.get("name", PartyManager.current_player()))
+	box.add_child(Ui.title("%s WINS THE BOUT!" % winner_name.left(18).to_upper(), 34, Ui.GOLD))
+	box.add_child(Ui.title("%s · %s" % [str(rec.get("round_name", PartyManager.tournament_round_name())),
+		MatchRules.mode_title(PartyManager.mode)], 16, Ui.ACCENT))
+	box.add_child(summary)
+	box.add_child(Ui.spacer(2))
+	var rows: Array = []
+	if not first.is_empty():
+		rows.append("%s — %s" % [a_name.left(18), _bout_run_text(first)])
+	if not second.is_empty():
+		rows.append("%s — %s" % [b_name.left(18), _bout_run_text(second)])
+	for row in rows:
+		var rl := Ui.label(row, 15, Ui.TEXT)
+		rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(rl)
+	box.add_child(Ui.spacer(2))
+	box.add_child(Ui.section("BRACKET", 13))
+	for line in PartyManager.bracket_lines():
+		var bl2 := Ui.wrapped(line, 12, Ui.MUTED)
+		bl2.custom_minimum_size = Vector2(620, 0)
+		box.add_child(bl2)
+	var preview := PartyManager.next_up_preview()
+	if not preview.is_empty():
+		var p_idx := int(preview.get("player", -1))
+		var o_idx := int(preview.get("opponent", -1))
+		var pname := str(PartyManager.players[p_idx]) if p_idx >= 0 and p_idx < PartyManager.players.size() else "PLAYER"
+		var oname := str(PartyManager.players[o_idx]) if o_idx >= 0 and o_idx < PartyManager.players.size() else "TBD"
+		var rname := MatchRules.bracket_round_name(int(preview.get("round", 0)), PartyManager.bracket_rounds())
+		var next_label := Ui.label("Next match · %s: %s vs %s" % [rname, pname.left(18), oname.left(18)], 16, Ui.GOLD)
+		next_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(next_label)
+	box.add_child(Ui.spacer(4))
+	var go_next := Ui.button("START NEXT MATCH", 22)
+	go_next.pressed.connect(_party_next_turn)
+	box.add_child(go_next)
+	var quit2 := Ui.button("LEAVE TOURNAMENT", 18, false)
+	quit2.pressed.connect(_leave_multiplayer)
+	box.add_child(quit2)
+	go_next.grab_focus()
+
+
 func _party_next_turn() -> void:
 	if not _party:
 		return
@@ -2413,11 +2666,15 @@ func _finish_multiplayer(won: bool) -> void:
 	elif _lan:
 		# Show the waiting panel first: reporting the finish can end the whole
 		# match straight away (host, or last player still running) and that
-		# switches the overlay to the final standings.
+		# switches the overlay to the final standings. In a tournament it can
+		# also open the next round, which reloads this scene for the next bout.
 		_lan_overlay_kind = "waiting"
 		_lan_finished_sig = _lan_sig()
 		_show_lan_overlay()
 		NetPlay.report_finish(result)
+		if not _lan_reloading and _lan_overlay_kind == "waiting" and not NetPlay.match_over:
+			_lan_finished_sig = _lan_sig()
+			_show_lan_overlay()
 
 
 ## Pushes this player's live progress to the other LAN players while playing.
@@ -2436,7 +2693,7 @@ func _tick_net(delta: float) -> void:
 
 
 func _on_net_progress() -> void:
-	if not _lan:
+	if not _lan or _lan_ended or _lan_reloading:
 		return
 	_update_lan_panel()
 	if _lan_overlay_kind == "waiting":
@@ -2466,6 +2723,10 @@ func _show_lan_overlay() -> void:
 	center.add_child(panel)
 	var box := Ui.vbox(10)
 	panel.add_child(box)
+
+	if NetPlay.tournament and not NetPlay.bracket.is_empty() and (kind == "waiting" or kind == "final"):
+		_fill_lan_tour_overlay(box, kind)
+		return
 
 	var title_text := "MATCH COMPLETE"
 	var title_color := Ui.TEXT
@@ -2528,6 +2789,131 @@ func _show_lan_overlay() -> void:
 		actions.add_child(menu)
 
 
+## Tournament overlay body: waiting / eliminated / through-to-next-round while
+## the event is live, or the champion presentation once the final is decided.
+func _fill_lan_tour_overlay(box: VBoxContainer, kind: String) -> void:
+	var me := NetPlay.local_id()
+	var target := NetPlay.goal if NetPlay.goal > 0 else MatchRules.GOAL
+	var info := NetPlay.tournament_match_for(me)
+	var rounds: Array = NetPlay.bracket.get("rounds", [])
+	var round_name := NetPlay.tournament_round_name()
+
+	if kind == "final":
+		if NetPlay.champion_id == me and NetPlay.champion_id > 0:
+			box.add_child(Ui.title("TOURNAMENT CHAMPION!", 40, Ui.GOLD))
+			var win_detail := "You are the last player standing — %d lines in the %s." % [
+				target, MatchRules.bracket_round_name(maxi(0, rounds.size() - 1), rounds.size())]
+			var wd := Ui.wrapped(win_detail, 16, Ui.ACCENT)
+			wd.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			wd.custom_minimum_size = Vector2(560, 0)
+			box.add_child(wd)
+		else:
+			box.add_child(Ui.title("TOURNAMENT COMPLETE", 40, Ui.TEXT))
+			var champ := NetPlay.champion_name()
+			var champ_detail := "The tournament ended without a champion." if champ.is_empty() \
+				else "%s wins the tournament!" % champ.left(18)
+			var dl := Ui.wrapped(champ_detail, 16, Ui.GOLD)
+			dl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			dl.custom_minimum_size = Vector2(560, 0)
+			box.add_child(dl)
+		var bhead := Ui.section("BRACKET", 14)
+		bhead.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(bhead)
+		for line in NetPlay.bracket_lines():
+			var bl := Ui.wrapped(line, 12, Ui.MUTED)
+			bl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			bl.custom_minimum_size = Vector2(620, 0)
+			box.add_child(bl)
+		if not NetPlay.final_standings.is_empty():
+			var shead := Ui.section("FINAL STANDINGS", 14)
+			shead.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			box.add_child(shead)
+			_add_standings(box, NetPlay.final_standings, me)
+		box.add_child(Ui.spacer(4))
+		var actions := Ui.hbox(10)
+		actions.alignment = BoxContainer.ALIGNMENT_CENTER
+		box.add_child(actions)
+		if NetPlay.is_host and NetPlay.session_active:
+			var lobby := Ui.button("BACK TO LOBBY", 18, true, 240)
+			lobby.custom_minimum_size = Vector2(240, 46)
+			lobby.pressed.connect(_lan_back_to_lobby)
+			actions.add_child(lobby)
+			_clear_overlay_button_focus(actions)
+		else:
+			var wait := Ui.label("Waiting for the host…", 14, Ui.MUTED)
+			wait.custom_minimum_size = Vector2(0, 46)
+			wait.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			actions.add_child(wait)
+			var menu := Ui.button("LEAVE MATCH", 18, false, 220)
+			menu.custom_minimum_size = Vector2(220, 46)
+			menu.pressed.connect(_leave_multiplayer)
+			actions.add_child(menu)
+		return
+
+	# Live tournament: waiting panels.
+	var title_text := "WAITING"
+	var title_color := Ui.ACCENT
+	var detail := "%s: waiting for the round to start…" % round_name
+	var lost := not info.is_empty() and bool(info.get("lost_match", false))
+	var bye := not info.is_empty() and bool(info.get("bye", false))
+	var won_bout := not info.is_empty() and bool(info.get("done", false)) and bool(info.get("won_match", false))
+	var own_bout_live := not info.is_empty() and not bool(info.get("done", false))
+	if lost:
+		title_text = "ELIMINATED"
+		title_color = Ui.BAD
+		var winner_pid := int(info.get("winner", 0))
+		var winner_name := NetPlay.player_name_of(winner_pid)
+		detail = "%s won the %s bout." % [winner_name.left(18) if not winner_name.is_empty() else "Your opponent", round_name]
+	elif info.is_empty() and NetPlay.is_player_eliminated(me):
+		title_text = "ELIMINATED"
+		title_color = Ui.BAD
+		var exit_round := MatchRules.bracket_exit_round(NetPlay.bracket, NetPlay.bracket_index_of(me))
+		detail = "Knocked out in the %s." % MatchRules.bracket_round_name(maxi(0, exit_round), rounds.size())
+	elif bye:
+		title_text = "BYE — THROUGH!"
+		title_color = Ui.GOLD
+		detail = "No opponent this round. %s: waiting for the other matches to finish…" % round_name
+	elif own_bout_live and NetPlay.local_finished:
+		title_text = "GOAL REACHED!" if NetPlay.local_won else "TOPPED OUT"
+		title_color = Ui.GOLD if NetPlay.local_won else Ui.BAD
+		detail = "Waiting for %s to finish…" % str(info.get("opponent_name", "your opponent")).left(18)
+	elif own_bout_live:
+		title_text = "WAITING FOR OPPONENT"
+		title_color = Ui.ACCENT
+		detail = "%s: %s is not at the starting line yet…" % [round_name,
+			str(info.get("opponent_name", "Your opponent")).left(18)]
+	elif won_bout:
+		title_text = "BOUT WON — THROUGH!"
+		title_color = Ui.GOLD
+		detail = "%s: waiting for the other matches to finish…" % round_name
+	box.add_child(Ui.title(title_text, 36, title_color))
+	var dl2 := Ui.wrapped(detail, 16, Ui.ACCENT)
+	dl2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	dl2.custom_minimum_size = Vector2(560, 0)
+	box.add_child(dl2)
+	if NetPlay.local_finished:
+		var mine := Ui.label("Your run: %d lines · %s points · %s" % [
+			lines, _num(score), _clock(elapsed)], 15, Ui.TEXT)
+		mine.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(mine)
+	var bhead2 := Ui.section("BRACKET", 14)
+	bhead2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(bhead2)
+	for line in NetPlay.bracket_lines():
+		var bl2 := Ui.wrapped(line, 12, Ui.MUTED)
+		bl2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		bl2.custom_minimum_size = Vector2(620, 0)
+		box.add_child(bl2)
+	box.add_child(Ui.spacer(4))
+	var actions2 := Ui.hbox(10)
+	actions2.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(actions2)
+	var leave := Ui.button("LEAVE MATCH", 18, false, 220)
+	leave.custom_minimum_size = Vector2(220, 46)
+	leave.pressed.connect(_leave_multiplayer)
+	actions2.add_child(leave)
+
+
 func _clear_overlay_button_focus(actions: HBoxContainer) -> void:
 	for child in actions.get_children():
 		if child is Button:
@@ -2562,7 +2948,35 @@ func _on_net_match_ended() -> void:
 		_release_touch()
 		if not NetPlay.local_won:
 			Audio.play("gameover")
+	elif NetPlay.tournament:
+		# Waiting device (bye / eliminated): the event is over for everyone.
+		state = "won" if NetPlay.local_won else "over"
+		_release_touch()
 	_lan_overlay_kind = "final"
+	_show_lan_overlay()
+	_update_lan_panel()
+
+
+## Host and clients: a new tournament round's pairings went live. If the local
+## player is in a bout, reload the game scene for a fresh run; otherwise freeze
+## the board behind the waiting panel.
+func _on_net_tour_round(_round_index: int) -> void:
+	if not _lan or _lan_ended or _lan_reloading:
+		return
+	if NetPlay.is_player_playing(NetPlay.local_id()):
+		# The LAN session stays alive; only this run is replaced.
+		_lan_reloading = true
+		_lan_ended = true
+		_lan_overlay_kind = ""
+		_clear_overlay()
+		_go_scene("res://scenes/game.tscn")
+		return
+	if state == "playing":
+		state = "paused"
+		_release_touch()
+	_lan_overlay_kind = "waiting"
+	_lan_overlay_message = ""
+	_lan_finished_sig = _lan_sig()
 	_show_lan_overlay()
 	_update_lan_panel()
 

@@ -39,36 +39,55 @@ func _ready() -> void:
 		node.queue_free()
 		await get_tree().process_frame
 
-	# Extra shot: the LAN side of the multiplayer lobby with a hosted lobby
-	# (one guest simulated in the roster; no network is opened).
-	var lan_lobby_scene: PackedScene = load("res://scenes/multiplayer.tscn")
+	# Extra shot: the Pass & Play lobby with eight name fields and the
+	# Tournament + Power-Up format selected.
+	var lobby_scene: PackedScene = load("res://scenes/multiplayer.tscn")
 	NetPlay.leave(true)
-	var lan_lobby := lan_lobby_scene.instantiate()
+	PartyManager.clear()
+	var pass_lobby := lobby_scene.instantiate()
+	get_tree().root.add_child(pass_lobby)
+	await get_tree().process_frame
+	pass_lobby._set_party_count(8)
+	pass_lobby._set_match_format(true)
+	pass_lobby._set_match_mode("powerup")
+	for _i in range(8):
+		await get_tree().process_frame
+	await _snap("shot_multiplayer_pass8.png")
+	pass_lobby.queue_free()
+	await get_tree().process_frame
+
+	# Extra shot: the LAN side of the multiplayer lobby with a full hosted
+	# lobby in Tournament + Power-Up format (no network is opened).
+	NetPlay.leave(true)
+	var lan_lobby := lobby_scene.instantiate()
 	get_tree().root.add_child(lan_lobby)
 	await get_tree().process_frame
 	lan_lobby._set_tab("lan")
 	lan_lobby._host_lan()
-	NetPlay.order.append(2)
-	NetPlay.players[2] = NetPlay._new_player(2, "NOVA", true)
+	var guest_names := ["NOVA", "KAI", "RHEA", "IRIS", "ACE", "ZED", "LUX"]
+	var guest_pid := 2
+	for guest in guest_names:
+		NetPlay.order.append(guest_pid)
+		NetPlay.players[guest_pid] = NetPlay._new_player(guest_pid, guest, true)
+		guest_pid += 1
 	NetPlay._host_lobby_changed()
-	for _i in range(8):
-		await get_tree().process_frame
-	await RenderingServer.frame_post_draw
-	var lan_image := get_viewport().get_texture().get_image()
-	lan_image.save_png("user://shot_multiplayer_lan.png")
-	print("saved ", ProjectSettings.globalize_path("user://shot_multiplayer_lan.png"))
+	lan_lobby._set_match_format(true)
+	lan_lobby._set_match_mode("powerup")
+	await _frames(8)
+	await _snap("shot_multiplayer_lan.png")
 	lan_lobby.queue_free()
 	await get_tree().process_frame
 	NetPlay.leave(true)
 
-	# Extra shots: Power-Up Edition mid-run with every effect active, and the
-	# Pass & Play handoff card.
-	GameScreen.start_mode = "powerup"
+	# Extra shots: a multiplayer Power-Up bout mid-run with every effect
+	# active, and the regular Pass & Play handoff card.
 	var pw_scene: PackedScene = load("res://scenes/game.tscn")
+	PartyManager.start_party("powerup", MatchRules.GOAL, ["PLAYER", "NOVA"])
+	GameScreen.start_mode = "champions"
 	var pw := pw_scene.instantiate()
 	get_tree().root.add_child(pw)
-	for _i in range(10):
-		await get_tree().process_frame
+	await _frames(6)
+	pw._begin_party_turn()
 	pw.set_physics_process(false)
 	pw.board.reset()
 	for y in range(13, 20):
@@ -90,28 +109,122 @@ func _ready() -> void:
 	pw._update_view()
 	pw._update_hud()
 	pw._queue_powerup_banner("shield", 2, 1)
-	for _i in range(4):
-		await get_tree().process_frame
-	await RenderingServer.frame_post_draw
-	var pw_image := get_viewport().get_texture().get_image()
-	pw_image.save_png("user://shot_powerup.png")
-	print("saved ", ProjectSettings.globalize_path("user://shot_powerup.png"))
+	await _frames(4)
+	await _snap("shot_powerup.png")
 	pw.queue_free()
-	await get_tree().process_frame
+	await _frames(2)
+	PartyManager.clear()
 
 	PartyManager.start_party("versus", MatchRules.GOAL, ["PLAYER", "NOVA", "KAI"])
 	GameScreen.start_mode = "champions"
 	var party := pw_scene.instantiate()
 	get_tree().root.add_child(party)
-	for _i in range(6):
-		await get_tree().process_frame
-	await RenderingServer.frame_post_draw
-	var party_image := get_viewport().get_texture().get_image()
-	party_image.save_png("user://shot_party_handoff.png")
-	print("saved ", ProjectSettings.globalize_path("user://shot_party_handoff.png"))
+	await _frames(6)
+	await _snap("shot_party_handoff.png")
 	party.queue_free()
-	await get_tree().process_frame
+	await _frames(2)
 	PartyManager.clear()
+
+	# Extra shots: Pass & Play Tournament — the opening handoff, the
+	# first-leg result card and the champion presentation.
+	PartyManager.start_party("versus", MatchRules.GOAL, ["PLAYER", "NOVA", "KAI", "RHEA"], true, 11)
+	var tour := pw_scene.instantiate()
+	get_tree().root.add_child(tour)
+	await _frames(6)
+	await _snap("shot_tour_handoff.png")
+	tour._begin_party_turn()
+	tour.set_physics_process(false)
+	tour.lines = 40
+	tour.score = 6240
+	tour.elapsed = 53.0
+	tour._win_game()
+	await _frames(4)
+	await _snap("shot_tour_result.png")
+	tour.queue_free()
+	await _frames(2)
+	PartyManager.clear()
+
+	PartyManager.start_party("versus", MatchRules.GOAL, ["PLAYER", "NOVA"], true, 11)
+	var tour_champ := pw_scene.instantiate()
+	get_tree().root.add_child(tour_champ)
+	await _frames(6)
+	tour_champ._begin_party_turn()
+	tour_champ.set_physics_process(false)
+	tour_champ.lines = 40
+	tour_champ.score = 5480
+	tour_champ.elapsed = 58.0
+	tour_champ._win_game()
+	await _frames(2)
+	PartyManager.advance()
+	tour_champ.queue_free()
+	await _frames(2)
+	tour_champ = pw_scene.instantiate()
+	get_tree().root.add_child(tour_champ)
+	await _frames(6)
+	tour_champ._begin_party_turn()
+	tour_champ.set_physics_process(false)
+	tour_champ.lines = 40
+	tour_champ.score = 6810
+	tour_champ.elapsed = 47.0
+	tour_champ._win_game()
+	await _frames(4)
+	await _snap("shot_tour_champion.png")
+	tour_champ.queue_free()
+	await _frames(2)
+	PartyManager.clear()
+
+	# Extra shots: LAN Tournament — host waiting for the opponent, then the
+	# host's champion presentation after winning the final.
+	NetPlay.leave(true)
+	if NetPlay.host_game("PLAYER", "versus", true):
+		for pid in [2, 3, 4]:
+			NetPlay.order.append(pid)
+			NetPlay.players[pid] = NetPlay._new_player(pid, ["NOVA", "KAI", "RHEA"][pid - 2], true)
+		NetPlay.start_match()
+	if NetPlay.match_running and NetPlay.tournament:
+		var host_m: Dictionary = NetPlay.tournament_match_for(1)
+		var lan_game := pw_scene.instantiate()
+		get_tree().root.add_child(lan_game)
+		await _frames(6)
+		lan_game.set_physics_process(false)
+		lan_game.lines = 40
+		lan_game.score = 7050
+		lan_game.elapsed = 51.0
+		lan_game._win_game()
+		await _frames(4)
+		await _snap("shot_lan_waiting.png")
+		NetPlay._host_apply_finish(int(host_m.get("opponent", 0)),
+			{"won": false, "lines": 12, "score": 860, "elapsed": 26.0})
+		await _frames(2)
+		var other_a := 0
+		var other_b := 0
+		var semi: Array = (NetPlay.bracket["rounds"] as Array)[0]
+		for mi in range(semi.size()):
+			var mm: Dictionary = MatchRules.bracket_match(NetPlay.bracket, 0, mi)
+			if mi != int(host_m.get("match", 0)) and not bool(mm.get("done", false)):
+				other_a = NetPlay.bracket_pid(int(mm.get("a", -1)))
+				other_b = NetPlay.bracket_pid(int(mm.get("b", -1)))
+		NetPlay._host_apply_finish(other_a, {"won": false, "lines": 7, "score": 320, "elapsed": 18.0})
+		NetPlay._host_apply_finish(other_b, {"won": true, "lines": 40, "score": 6320, "elapsed": 46.0})
+		await _frames(2)
+		lan_game.queue_free()
+		await _frames(2)
+		lan_game = pw_scene.instantiate()
+		get_tree().root.add_child(lan_game)
+		await _frames(6)
+		lan_game.set_physics_process(false)
+		lan_game.lines = 40
+		lan_game.score = 8140
+		lan_game.elapsed = 49.0
+		lan_game._win_game()
+		await _frames(2)
+		NetPlay._host_apply_finish(other_b, {"won": false, "lines": 15, "score": 1140, "elapsed": 31.0})
+		await _frames(4)
+		await _snap("shot_lan_champion.png")
+		lan_game._lan_back_to_lobby()
+		lan_game.queue_free()
+		await _frames(2)
+	NetPlay.leave(true)
 
 	# Extra shots: on-screen controls, landscape and portrait. The portrait
 	# window is resized before the scene is built so the layout is chosen for
@@ -135,12 +248,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.3.0"
-	Updater.release_notes = "• New Power-Up Edition: every line clear grants a rotating power-up that gets stronger as you clear more lines\n• New 2–4 player multiplayer: Pass & Play on every build plus LAN on Windows and Android, with no garbage attacks\n• Browser: the game now fits between the phone browser's toolbars, with larger touch buttons and a reachable pause button"
+	Updater.latest_version = "1.4.0"
+	Updater.release_notes = "• New Tournament mode: 2–8 players, random 1v1 knockout bracket, winners advance until one champion remains — on Pass & Play and LAN\n• Multiplayer now supports up to 8 players\n• Power-Up is now a multiplayer-only mode: play it in Versus races or Tournaments on Pass & Play and LAN"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.3.0-windows.zip"
-	Updater.asset_size = 46120118
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.3.0-windows.zip"
+	Updater.asset_name = "blockblockgo-1.4.0-windows.zip"
+	Updater.asset_size = 47120118
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.4.0-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame
@@ -193,10 +306,8 @@ func _ready() -> void:
 	await _capture_classic(29, "shot_nes_29.png")
 	await _capture_classic(140, "shot_nes_140.png")
 
-	# Extra shots: the Impossible and Power-Up leaderboard tabs, populated from
-	# demo data.
-	for pair in [["impossible", "shot_leaderboard_impossible.png"],
-			["powerup", "shot_leaderboard_powerup.png"]]:
+	# Extra shot: the Impossible leaderboard tab, populated from demo data.
+	for pair in [["impossible", "shot_leaderboard_impossible.png"]]:
 		var lb_scene: PackedScene = load("res://scenes/leaderboards.tscn")
 		var lb := lb_scene.instantiate()
 		get_tree().root.add_child(lb)
@@ -293,6 +404,18 @@ func _ready() -> void:
 	get_tree().quit()
 
 
+func _frames(count: int) -> void:
+	for _i in range(count):
+		await get_tree().process_frame
+
+
+func _snap(file: String) -> void:
+	await RenderingServer.frame_post_draw
+	var image := get_viewport().get_texture().get_image()
+	image.save_png("user://" + file)
+	print("saved ", ProjectSettings.globalize_path("user://" + file))
+
+
 func _capture_game_scene(file: String) -> void:
 	var scene: PackedScene = load("res://scenes/game.tscn")
 	var game := scene.instantiate()
@@ -356,9 +479,6 @@ func _seed_demo_data() -> void:
 	d["stats"]["lines"] = 999
 	d["stats"]["score_sum"] = 831500
 	d["stats"]["longest"] = 1180.0
-	d["stats"]["best_score"]["powerup"] = 142800
-	d["stats"]["best_level"]["powerup"] = 14
-	d["stats"]["best_lines"]["powerup"] = 104
 	d["stats"]["best_score"]["champions"] = 184320
 	d["stats"]["best_level"]["champions"] = 16
 	d["stats"]["best_lines"]["champions"] = 152
@@ -379,8 +499,6 @@ func _seed_demo_data() -> void:
 		["IRIS", "classic", 21300, 8, 41, "2026-12-06", 260, 2, 0, 0, 280, false],
 		["ACE", "impossible", 24800, 7, 50, "2026-12-12", 188, 5, 2, 3, 240, true],
 		["PLAYER", "impossible", 19300, 6, 43, "2026-12-12", 214, 3, 1, 2, 260, false],
-		["PLAYER", "powerup", 142800, 14, 104, "2026-12-13", 528, 8, 2, 5, 690, true],
-		["NOVA", "powerup", 76300, 9, 71, "2026-12-12", 372, 4, 1, 3, 460, false],
 	]
 	var board: Array = []
 	var demo_index := 0

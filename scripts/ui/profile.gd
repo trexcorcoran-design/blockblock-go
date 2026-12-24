@@ -6,9 +6,9 @@ extends Screen
 ## The internal player id is generated once and never derived from any
 ## leaderboard name, so renaming a run cannot orphan local records. There is no
 ## single display name to set: each finished run picks the name it goes on the
-## board under. Everything in this build is local to this device. Tournament
-## automation and trophies are deliberately absent: showing a count that
-## nothing can produce would be a lie.
+## board under. Everything recorded here is solo and local to this device.
+## Multiplayer (Pass & Play, Tournament and LAN) never touches these records,
+## and permanent per-win trophies are not tracked in this offline build.
 
 func _build_content() -> void:
 	var scroll := ScrollContainer.new()
@@ -178,9 +178,10 @@ func _build_records(parent: Container) -> void:
 	box.add_child(Ui.spacer(6))
 	box.add_child(Ui.label("TOURNAMENTS & TROPHIES", 12, Ui.ACCENT))
 	box.add_child(Ui.wrapped(
-		"Deferred — not enabled in this build. Automated knockout play and permanent per-win "
-		+ "trophies need a trusted server or tournament system, which this offline build does "
-		+ "not have. Nothing on this screen invents a tournament win or trophy count.",
+		"Tournament mode is on — single-elimination knockout brackets for 2–8 players, random draw, "
+		+ "1v1 bouts, available as Pass & Play on this device and over LAN in the Windows and Android apps. "
+		+ "Tournament and other multiplayer runs are throwaway: they never touch the solo records, "
+		+ "leaderboards or statistics shown here, and permanent per-win trophies are not tracked in this offline build.",
 		12, Ui.MUTED))
 
 

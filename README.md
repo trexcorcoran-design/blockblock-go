@@ -1,8 +1,9 @@
 # blockblockgo
 
 An independently developed falling-block arcade game built with **Godot 4 (GDScript)**.
-It contains four distinct solo editions plus 2–4 player multiplayer, a shared
-menu, save, statistics and local leaderboard layer. It ships as a Windows
+It contains three distinct solo editions plus 2–8 player multiplayer (Pass &
+Play, Tournament and LAN), a shared menu, save, statistics and local
+leaderboard layer. Power-Up is a multiplayer-only mode. It ships as a Windows
 download, an Android APK, and a **browser version** you can play without
 installing anything (including on iPhone and iPad):
 <https://trexcorcoran-design.github.io/blockblock-go/>.
@@ -19,57 +20,66 @@ installing anything (including on iPhone and iPad):
   period) a garbage row with one or two holes rises from the bottom. There is
   no gentle soft drop here: pressing Down (or S) snaps the piece straight to
   the floor like a hard drop. Win goal: 50 lines — short, but brutal.
-- **Power-Up Edition** — modern Champions rules with a 100-line win goal and a
-  twist: every line clear grants the next power-up in a rotating cycle, and
-  each power-up grows stronger the more lines you have cleared (see
-  [Power-Up Edition](#power-up-edition)).
 
 None of the modes reproduces a specific commercial release. Classic Edition is
 inspired by the early years of the genre; the historical notes in the game are
-educational content, kept separate from the rules.
+educational content, kept separate from the rules. Power-Up is not a solo
+edition any more: it is played only in multiplayer (see below).
 
-## Multiplayer (2–4 players)
+## Multiplayer (2–8 players)
 
 Two ways to play with friends, picked from **MULTIPLAYER** on the main menu:
 
-- **Pass & Play** — one device, players take turns in a race to 40 lines.
-  Available on every build, including the browser version. Before each turn a
-  handoff card names the player who is up next; everyone plays the same shared
-  piece sequence so the comparison is fair. When the last player finishes, the
-  ranked standings appear with **REMATCH** and **LEAVE PARTY**.
+- **Pass & Play** — one device, 2–8 players. Available on every build,
+  including the browser version. In a Race, players take turns in a race to
+  40 lines; in a Tournament, each bout is a two-run 1v1 where the first player
+  sets the mark and the opponent tries to beat it. Everyone plays the same
+  shared piece sequence so the comparison is fair. Before each run a handoff
+  card names the player who is up next; after the last run the ranked
+  standings appear with **REMATCH** and **LEAVE PARTY** / **LEAVE TOURNAMENT**.
 - **LAN — same Wi-Fi** — Windows and Android builds on the same network. One
   player hosts (the lobby lists the address to type on the other devices and
   can be discovered automatically over UDP broadcast); the others join with
   that address or pick the host from the discovered list. The host owns the
-  roster (2–4 players), chooses the mode and starts the match. Live progress
-  (lines, score, elapsed time) is relayed during the race, and the final
-  standings show who reached 40 lines first, then the remaining places.
+  roster (2–8 players), chooses the mode and format and starts the match.
+  Live progress (lines, score, elapsed time) is relayed during play, and the
+  final standings show who reached 40 lines first, then the remaining places.
 
-Both multiplayer modes are pure races: **there are no garbage attacks** — a
+Two formats are offered in both places:
+
+- **Race** — all-play: every player runs once, and the fastest 40-line finish
+  (or the best run if nobody reaches the goal) wins.
+- **Tournament** — single-elimination knockout for 2–8 players: random draw,
+  1v1 bouts (first to 40 lines; two runs per bout in Pass & Play, side by side
+  in LAN), first-round byes when the count is not 2, 4 or 8, winners advance
+  until one champion is left. The bracket is shown on the handoff/result cards,
+  in the LAN waiting panel and on the final standings.
+
+Every multiplayer match is pure stacking: **there are no garbage attacks** — a
 line clear only helps the player who made it. Two modes are offered:
 
 - **Versus** — modern Champions rules, first to 40 lines wins.
-- **Power-Up** — modern Champions rules plus the Power-Up Edition power-ups,
-  first to 40 lines wins. (It uses the Champions soundtrack, like all
-  Power-Up play.)
+- **Power-Up** — modern Champions rules plus the power-ups below, first to 40
+  lines wins. (It uses the Champions soundtrack, like all Power-Up play.)
 
 Multiplayer runs never touch your local leaderboards, lifetime statistics or
 milestones, and never ask for a player name. In the browser version only Pass &
-Play is offered: browsers cannot open the LAN sockets (and HTTPS pages cannot
-reach plain `http://192.168.x.x` hosts). LAN play uses ENet over UDP with a
-broadcast discovery beacon on ports `47800` (game) and `47801` (discovery); no
-online accounts, servers or internet connection are involved. If discovery does
-not work on your network (some routers block broadcast), type the host address
-shown in the host's lobby.
+Play (Race and Tournament) is offered: browsers cannot open the LAN sockets
+(and HTTPS pages cannot reach plain `http://192.168.x.x` hosts). LAN play uses
+ENet over UDP with a broadcast discovery beacon on ports `47800` (game) and
+`47801` (discovery); no online accounts, servers or internet connection are
+involved. If discovery does not work on your network (some routers block
+broadcast), type the host address shown in the host's lobby.
 
-## Power-Up Edition
+## Power-Up (multiplayer mode)
 
-Power-Up Edition uses the modern Champions rules (hold, ghost, 7-bag, SRS
-kicks, lock delay, T-spins, combos, back-to-back) with a 100-line win goal and
-one extra system: **every line clear grants a power-up**. The power-ups rotate
-in a fixed order, and their strength scales with the total number of lines you
-have cleared and with the size of the clear (a double is slightly stronger
-than a single, a quad stronger still):
+Power-Up is a multiplayer-only mode, playable in Race or Tournament bouts on
+Pass & Play and LAN. It uses the modern Champions rules (hold, ghost, 7-bag,
+SRS kicks, lock delay, T-spins, combos, back-to-back) with one extra system:
+**every line clear grants a power-up**. The power-ups rotate in a fixed order,
+and their strength scales with the total number of lines you have cleared and
+with the size of the clear (a double is slightly stronger than a single, a
+quad stronger still):
 
 1. **Slow Motion** — gravity is slowed for a while (down to about 0.28× at
    high tiers, for longer as the tier rises).
@@ -79,12 +89,15 @@ than a single, a quad stronger still):
    and counts them as cleared lines (at least one row, up to five at high
    tiers).
 4. **Top-Out Shield** — stores a charge (up to 3). The next top-out consumes a
-   charge instead of ending the run, clears the lowest occupied rows (up to
+   charge instead of ending the bout, clears the lowest occupied rows (up to
    ten at high tiers) and lets play continue.
 
 The HUD shows the next power-up in the cycle and every active effect. Cleared
-lines, lasers and shield rescues all count toward your lines, level and score,
-and Power-Up runs are recorded on their own **POWER-UP** leaderboard tab.
+lines, lasers and shield rescues all count toward your lines, level and score.
+Power-Up is a multiplayer-only mode since v1.4.0: the former solo POWER-UP
+EDITION button, leaderboard tab and statistics card are gone. Solo Power-Up
+scores and bests saved by v1.3.0 are archived in the save file (under
+`legacy.powerup`) during the automatic migration and are no longer shown.
 
 ## Winning runs and the local leaderboard
 
@@ -98,10 +111,12 @@ screen asks who goes on the local leaderboard: pick one of the saved names
 (up to 8 are kept; a single click records the run under that name) or type a
 new name and press **SAVE SCORE** / **SAVE WIN**. When all 8 slots are full, a
 new name replaces the oldest one. The leaderboard screen has separate local
-tabs for Champions, Classic, Impossible and Power-Up — everything is local,
-nothing is uploaded. Multiplayer runs (Pass & Play and LAN) are races between
-the players at the table and are never recorded on the leaderboards, lifetime
-statistics or milestones. There is no name box, SAVE button or clickable name chip on the
+tabs for Champions, Classic and Impossible — everything is local, nothing is
+uploaded. (Solo Power-Up scores and bests from v1.3.0 are archived in the save
+file under `legacy.powerup` and are no longer shown.) Multiplayer runs (Pass &
+Play, Tournament and LAN) are matches between the players at the table and are
+never recorded on the leaderboards, lifetime statistics or milestones. There is
+no name box, SAVE button or clickable name chip on the
 leaderboard screen: saved names are shown there (and on Profile) as read-only
 information, and names are only chosen on the finish screen. **Settings →
 Leaderboard → CLEAR LEADERBOARD** wipes every local score and personal best
@@ -154,10 +169,10 @@ chrome, and the layout re-fits when the toolbars slide away.
 | --- | --- | --- |
 | Move left / right | A / D or ← / → | D-pad, left stick |
 | Soft drop | S or ↓ (Champions; Down snaps in Impossible) | D-pad down, left stick |
-| Hard drop | Space (Champions / Power-Up / Impossible); Down or S in Impossible | A |
+| Hard drop | Space (Champions, multiplayer Power-Up, Impossible); Down or S in Impossible | A |
 | Rotate CW | ↑, W or X | B |
 | Rotate CCW | Z or Ctrl | X |
-| Hold | C or Shift (Champions / Power-Up / Impossible) | Y |
+| Hold | C or Shift (Champions, multiplayer Power-Up, Impossible) | Y |
 | Pause | Esc or P | Start |
 
 Soft drop is predictable: pressing it caps the accumulated gravity time at the
@@ -197,7 +212,7 @@ in Settings → Audio, with a ▶ preview button beside every picker:
   synthwave lounge, the default), *Neon Dusk* (104 BPM swung electro-funk with
   electric-piano comping) and *Midnight Drive* (108 BPM 6/8 night-cruise ballad
   with strings and a glassy lead).
-- **Champions Edition** (and Power-Up Edition, which shares its music):
+- **Champions Edition** (also used by Power-Up multiplayer bouts):
   pumped-up arcade: *Afterglow Overdrive* (132 BPM, the
   menu theme remixed, default), *Turbo Stack* (140 BPM heroic synth-brass
   anthem with galloping bass) and *Hyper Current* (144 BPM chiptune-pulse lead
@@ -283,19 +298,28 @@ godot --headless --path . res://tests/scene_smoke.tscn
 
 - `logic_tests.gd` — piece geometry, kicks, line clears, both scoring systems,
   milestones, ruleset text, Power-Up tier/effect formulas, match rules and
-  standings ordering, discovery packet round-trips, score validation,
-  branding/mode tables and legacy save migration.
-- `scene_smoke.tscn` — boots every screen, drives real Champions, Classic,
-  Impossible and Power-Up runs, checks the soft-drop cap and lock-reset rules,
-  the Impossible Down-to-snap hard drop and garbage rise, every power-up
-  (slow motion, score surge, laser sweep, top-out shield and its rescue),
-  the finish-screen name picker and local leaderboard, the Pass & Play party
-  flow (handoff, shared seed, per-turn results, final standings, rematch, and
-  that multiplayer runs never touch leaderboards/stats/milestones), the LAN
-  contract (roster, lobby state with host-chosen mode, 40-line race, finish
-  standings, no garbage fields, discovery packets and beacon parsing), the
-  multiplayer lobby, touch-button sizes and pause placement across phone and
-  tablet viewports, per-mode music switching, touch and mouse controls,
+  standings ordering, the tournament bracket engine (draws, byes, advancement,
+  bout winner, standings), Pass & Play party/tournament state, LAN tournament
+  session contract, discovery packet round-trips, score validation,
+  branding/mode tables and legacy save migration (including v1.3.0 Power-Up
+  scores archived under `legacy.powerup`).
+- `scene_smoke.tscn` — boots every screen, drives real Champions, Classic and
+  Impossible runs, checks the soft-drop cap and lock-reset rules, the
+  Impossible Down-to-snap hard drop and garbage rise, the multiplayer
+  Power-Up bout (slow motion, score surge, laser sweep, top-out shield and its
+  rescue, with each line clear granting a power-up), the finish-screen name
+  picker and local leaderboard, the Pass & Play party flow (handoff, shared
+  seed, per-turn results, final standings, rematch, and that multiplayer runs
+  never touch leaderboards/stats/milestones), the Pass & Play tournament flow
+  (bye, handoff, two-run bouts, advancement, champion, rematch), the LAN
+  contract (roster for up to 8 players, lobby state with host-chosen mode and
+  format, 40-line race, tournament bracket/rounds/champion, finish standings,
+  no garbage fields, discovery packets and beacon parsing), the LAN tournament
+  game screen (waiting panel, bout won, reload for the next round, eliminated
+  and bye panels, champion overlay, back to lobby), the multiplayer lobby
+  (2–8 player count, Race/Tournament and Versus/Power-Up toggles, name
+  fields), touch-button sizes and pause placement across phone and tablet
+  viewports, per-mode music switching, touch and mouse controls,
   save/record behaviour, the Settings clean-up (no single player-name field,
   auto-detect default for on-screen controls, confirmed CLEAR LEADERBOARD), the
   leaderboard/profile name-setter removal (no visible text field, SAVE button
@@ -329,12 +353,14 @@ online leaderboard is not exposed in this build.
 
 ### What is deliberately absent
 
-Game Jolt cannot run an automated knockout tournament or hold a trustworthy
-per-win trophy ledger: its data store has no server-side code, timers, atomic
-updates or trusted writes. Tournaments and trophies are therefore deferred:
-this build ships no tournament UI, no bracket, and no trophy claims. The
-profile screen states this honestly. Local scores, win counts, profiles and
-personal bests are real.
+Game Jolt cannot run a trustworthy per-win trophy ledger: its data store has
+no server-side code, timers, atomic updates or trusted writes. Online
+tournaments and trophies are therefore absent: there are no trophy claims and
+no accounts. The local **Tournament** mode is different — its knockout
+brackets run entirely on your device (Pass & Play) or on your local network
+(LAN) and need no online service. The profile screen states this honestly.
+Local scores, win counts, profiles, personal bests and tournament brackets are
+real.
 
 ## Updates
 

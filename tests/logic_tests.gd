@@ -26,8 +26,12 @@ func _initialize() -> void:
 	_test_branding_modes_and_migration()
 	_test_powerups()
 	_test_match_rules()
+	_test_tournament_brackets()
+	_test_bout_winner()
 	_test_party_manager()
+	_test_party_tournament()
 	_test_net_play_contract()
+	_test_net_play_tournament()
 	_test_leaderboard_names()
 	print("=== %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
@@ -265,22 +269,25 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.3.0" and Branding.VERSION_TAG == "v1.3.0", "version is 1.3.0")
+	_check(Branding.VERSION == "1.4.0" and Branding.VERSION_TAG == "v1.4.0", "version is 1.4.0")
 	_check(Branding.WEB_URL == "https://trexcorcoran-design.github.io/blockblock-go/",
 		"web version URL points at the GitHub Pages site")
-	_check(Branding.MODES == ["champions", "classic", "impossible", "powerup"],
-		"four playable modes in menu order")
+	_check(Branding.MODES == ["champions", "classic", "impossible"],
+		"three solo playable modes in menu order (Power-Up is multiplayer-only)")
+	_check(not Branding.MODES.has("powerup"), "Power-Up is not a solo mode")
 	_check(Branding.mode_name("impossible") == "Impossible Edition", "impossible mode has a display name")
 	_check(Branding.mode_short("impossible") == "IMPOSSIBLE", "impossible mode has a short label")
-	_check(Branding.mode_name("powerup") == "Power-Up Edition", "power-up mode has a display name")
-	_check(Branding.mode_short("powerup") == "POWER-UP", "power-up mode has a short label")
+	_check(Branding.mode_name("powerup") == "Power-Up", "power-up keeps its multiplayer display name")
+	_check(Branding.mode_short("powerup") == "POWER-UP", "power-up keeps its short label")
+	_check(Branding.mode_color("powerup") != Branding.mode_color("unknown"),
+		"power-up keeps its multiplayer accent colour")
 	for mode in Branding.MODES:
-		_check(Branding.win_lines(mode) > 0, "win goal defined for %s" % mode)
+		_check(Branding.win_lines(mode) > 0, "solo win goal defined for %s" % mode)
 		_check(Branding.mode_color(mode) != Branding.mode_color("unknown"),
 			"%s has its own accent colour" % mode)
 	_check(Branding.win_lines("impossible") < Branding.win_lines("champions"),
 		"impossible goal is shorter but harder")
-	_check(Branding.win_lines("powerup") == 100, "power-up goal is 100 lines")
+	_check(Branding.win_lines("powerup") == 0, "power-up has no solo win goal")
 	_check(Branding.win_lines("unknown") == 0, "unknown mode has no win goal")
 
 	# Impossible rules: fast gravity, tight lock delay, few resets, rising rows.
@@ -313,8 +320,13 @@ func _test_branding_modes_and_migration() -> void:
 		and Device.normalized_pref(null) == "auto",
 		"unknown on-screen control values fall back to auto-detect")
 	_check(manager.data["stats"]["best_score"].has("impossible"), "default stats include impossible")
-	_check(manager.data["stats"]["best_score"].has("powerup") and manager.data["stats"]["best_level"].has("powerup")
-		and manager.data["stats"]["best_lines"].has("powerup"), "default stats include power-up")
+	_check(not manager.data["stats"]["best_score"].has("powerup")
+		and not manager.data["stats"]["best_level"].has("powerup")
+		and not manager.data["stats"]["best_lines"].has("powerup"),
+		"default stats have no solo power-up bucket")
+	_check(manager.data["legacy"] is Dictionary and (manager.data["legacy"] as Dictionary).is_empty(),
+		"new saves start with an empty legacy archive")
+	_check(manager.archived_powerup().is_empty(), "nothing is archived on a new save")
 
 	# Simulate a pre-rename save and migrate it in place.
 	var old: Dictionary = manager._default_data()
@@ -335,10 +347,10 @@ func _test_branding_modes_and_migration() -> void:
 	_check(manager.data["stats"]["best_score"].get("classic", -1) == 500, "original score migrates to classic")
 	_check(not manager.data["stats"]["best_score"].has("original"), "original bucket is removed")
 	_check(manager.data["stats"]["best_level"].get("impossible", -1) == 0, "impossible buckets added on migration")
-	_check(manager.data["stats"]["best_score"].get("powerup", -1) == 0
-		and manager.data["stats"]["best_level"].get("powerup", -1) == 0
-		and manager.data["stats"]["best_lines"].get("powerup", -1) == 0,
-		"power-up buckets added on migration")
+	_check(not manager.data["stats"]["best_score"].has("powerup")
+		and not manager.data["stats"]["best_level"].has("powerup")
+		and not manager.data["stats"]["best_lines"].has("powerup"),
+		"power-up is never added as an active stats bucket")
 	_check(str(manager.data["leaderboard"][0]["mode"]) == "classic", "original leaderboard entry migrates to classic")
 	var migrated_tracks: Dictionary = manager.data["settings"]["music_tracks"]
 	_check(migrated_tracks.size() == 4 and int(migrated_tracks.get("menu", -1)) == 0
@@ -389,7 +401,8 @@ func _test_branding_modes_and_migration() -> void:
 	_check(str(manager.data["settings"]["output_device"]) == "Default",
 		"a blank output device falls back to Default")
 
-	# A save written by 1.2.6 (three modes) gains the power-up buckets intact.
+	# A save written by 1.2.6 (three modes) keeps its bests and gains no
+	# power-up bucket (Power-Up is no longer a solo mode).
 	var v126: Dictionary = manager._default_data()
 	v126["stats"]["best_score"] = {"classic": 120, "champions": 900, "impossible": 300}
 	v126["stats"]["best_level"] = {"classic": 2, "champions": 5, "impossible": 1}
@@ -397,11 +410,73 @@ func _test_branding_modes_and_migration() -> void:
 	manager.data = v126
 	manager._migrate()
 	_check(int(manager.data["stats"]["best_score"]["champions"]) == 900
-		and int(manager.data["stats"]["best_score"].get("powerup", -1)) == 0,
-		"1.2.6 bests survive and power-up starts at zero")
+		and int(manager.data["stats"]["best_score"]["classic"]) == 120
+		and int(manager.data["stats"]["best_score"]["impossible"]) == 300
+		and not manager.data["stats"]["best_score"].has("powerup"),
+		"1.2.6 bests survive and no power-up bucket appears")
+	_check(manager.archived_powerup().is_empty(), "a 1.2.6 save has no solo power-up history to archive")
 	_check(int(manager.data["settings"]["music_tracks"].size()) == 4,
-		"power-up reuses a music place without a new track slot")
+		"music keeps the four places without a new track slot")
 	manager.free()
+
+	# A 1.3.0 save with solo Power-Up history: the old records are archived and
+	# removed from the active boards, so the 1.4.0 leaderboards show three modes.
+	var upgrader = load("res://scripts/autoload/save_manager.gd").new()
+	var v130: Dictionary = upgrader._default_data()
+	v130["stats"]["best_score"]["powerup"] = 4200
+	v130["stats"]["best_level"]["powerup"] = 6
+	v130["stats"]["best_lines"]["powerup"] = 73
+	v130["stats"]["best_score"]["champions"] = 9100
+	v130["leaderboard"] = [
+		{"mode": "powerup", "name": "POWER", "score": 4200, "level": 6, "lines": 73, "duration": 300, "sync_id": "p1"},
+		{"mode": "classic", "name": "CLS", "score": 1500, "level": 4, "lines": 30, "duration": 90, "sync_id": "p2"},
+		{"mode": "powerup", "name": "POWER2", "score": 900, "level": 3, "lines": 24, "duration": 60, "sync_id": "p3"},
+	]
+	upgrader.data = v130
+	upgrader._migrate()
+	_check(not upgrader.data["stats"]["best_score"].has("powerup")
+		and not upgrader.data["stats"]["best_level"].has("powerup")
+		and not upgrader.data["stats"]["best_lines"].has("powerup"),
+		"1.3.0 power-up bests leave the active stats buckets")
+	_check(int(upgrader.data["stats"]["best_score"]["champions"]) == 9100,
+		"other bests survive the power-up archive migration")
+	_check(upgrader.data["leaderboard"].size() == 1
+		and str(upgrader.data["leaderboard"][0]["name"]) == "CLS",
+		"solo power-up entries leave the active leaderboard")
+	_check(upgrader.leaderboard_for("powerup").is_empty(), "the power-up board is empty after migration")
+	var archived: Dictionary = upgrader.archived_powerup()
+	_check(str(archived.get("archived_in", "")) == "1.4.0", "archive records the version that retired solo Power-Up")
+	_check((archived.get("leaderboard", []) as Array).size() == 2, "both power-up entries are kept in the archive")
+	_check(int(archived.get("best_score", 0)) == 4200 and int(archived.get("best_level", 0)) == 6
+		and int(archived.get("best_lines", 0)) == 73, "power-up bests are kept in the archive")
+	# Archiving is idempotent: migrating again changes nothing.
+	upgrader._migrate()
+	var again: Dictionary = upgrader.archived_powerup()
+	_check((again.get("leaderboard", []) as Array).size() == 2
+		and int(again.get("best_score", 0)) == 4200 and int(again.get("best_lines", 0)) == 73
+		and upgrader.data["leaderboard"].size() == 1,
+		"running the archive migration again is a no-op")
+	# A previously archived record is never replaced by a lower one.
+	var seeded: Dictionary = upgrader._default_data()
+	seeded["legacy"] = {"powerup": {"archived_in": "1.3.9", "leaderboard": [],
+		"best_score": 99999, "best_level": 12, "best_lines": 250}}
+	seeded["stats"]["best_score"]["powerup"] = 500
+	seeded["leaderboard"] = [{"mode": "powerup", "name": "LOW", "score": 500, "level": 2, "lines": 5,
+		"duration": 30, "sync_id": "low"}]
+	upgrader.data = seeded
+	upgrader._migrate()
+	var merged: Dictionary = upgrader.archived_powerup()
+	_check(int(merged.get("best_score", 0)) == 99999 and int(merged.get("best_level", 0)) == 12
+		and int(merged.get("best_lines", 0)) == 250,
+		"an existing archive keeps the higher bests")
+	_check((merged.get("leaderboard", []) as Array).size() == 1
+		and str((merged.get("leaderboard", []) as Array)[0].get("name", "")) == "LOW",
+		"new power-up entries are appended to the existing archive")
+	var copy: Dictionary = upgrader.archived_powerup()
+	(copy["leaderboard"] as Array).clear()
+	_check((upgrader.archived_powerup().get("leaderboard", []) as Array).size() == 1,
+		"archived_powerup returns a copy the caller cannot corrupt")
+	upgrader.free()
 
 
 # ------------------------------------------------------- leaderboard names
@@ -489,7 +564,7 @@ func _test_powerups() -> void:
 func _test_match_rules() -> void:
 	print("\n[multiplayer rules]")
 	_check(MatchRules.GOAL == 40, "multiplayer races to 40 lines")
-	_check(MatchRules.MIN_PLAYERS == 2 and MatchRules.MAX_PLAYERS == 4, "2 to 4 players")
+	_check(MatchRules.MIN_PLAYERS == 2 and MatchRules.MAX_PLAYERS == 8, "2 to 8 players")
 	_check(MatchRules.MODES == ["versus", "powerup"], "versus and power-up multiplayer modes")
 	_check(MatchRules.clean_name("  Alice  ") == "Alice", "names are trimmed")
 	_check(MatchRules.clean_name("") == "PLAYER", "empty names fall back")
@@ -536,6 +611,277 @@ func _test_match_rules() -> void:
 		"mode titles are set")
 
 
+# ---------------------------------------------------------- tournament bracket
+
+## Round-by-round signature of a bracket, used to compare seeded draws.
+func _bracket_signature(bracket: Dictionary) -> String:
+	var out: Array[String] = []
+	for raw_list in bracket.get("rounds", []):
+		for raw_m in (raw_list as Array):
+			var m: Dictionary = raw_m
+			out.append("%d/%d/%d/%s" % [int(m.get("a", -1)), int(m.get("b", -1)),
+				int(m.get("winner", -1)), str(bool(m.get("done", false)))])
+		out.append("|")
+	return ",".join(out)
+
+
+## Plays out every undecided match of a bracket: the player in slot "a" wins
+## (or slot "b" when `prefer_slot_a` is false), unless one slot is empty.
+## Returns how many real (two-player) matches were decided.
+func _play_out_bracket(bracket: Dictionary, prefer_slot_a: bool = true) -> int:
+	var played := 0
+	var guard := 0
+	while not MatchRules.bracket_is_complete(bracket) and guard < 64:
+		guard += 1
+		var progressed := false
+		var rounds: Array = bracket["rounds"]
+		for r in range(rounds.size()):
+			for mi in range((rounds[r] as Array).size()):
+				var mt: Dictionary = (rounds[r] as Array)[mi]
+				if bool(mt.get("done", false)):
+					continue
+				var a := int(mt.get("a", -1))
+				var b := int(mt.get("b", -1))
+				if a < 0 or b < 0:
+					continue
+				var winner := a if prefer_slot_a else b
+				if MatchRules.bracket_record_winner(bracket, r, mi, winner):
+					played += 1
+					progressed = true
+		if not progressed:
+			break
+	return played
+
+
+func _test_tournament_brackets() -> void:
+	print("\n[tournament brackets]")
+	_check(MatchRules.tournament_rules("versus").to_lower().contains("single-elimination")
+		and MatchRules.tournament_rules("versus").to_lower().contains("knockout"),
+		"tournament rules describe the knockout format")
+	_check(MatchRules.tournament_rules("versus").contains("2–8 players"), "tournament rules state the 2–8 player field")
+	_check(MatchRules.tournament_rules("powerup").to_lower().contains("power-up"),
+		"tournament rules carry the chosen multiplayer mode")
+	_check(MatchRules.bracket_round_name(0, 3) == "QUARTERFINAL" and MatchRules.bracket_round_name(1, 3) == "SEMIFINAL"
+		and MatchRules.bracket_round_name(2, 3) == "FINAL" and MatchRules.bracket_round_name(0, 4) == "ROUND 1"
+		and MatchRules.bracket_round_name(1, 4) == "QUARTERFINAL",
+		"round names follow the remaining rounds")
+
+	# Two players: a single final.
+	var b2 := MatchRules.build_bracket(2, 11)
+	_check(int(b2["size"]) == 2 and (b2["rounds"] as Array).size() == 1
+		and (b2["rounds"][0] as Array).size() == 1, "2 players play a single final")
+	_check(MatchRules.bracket_rounds(2) == 1, "a 2-player bracket has one round")
+	_check(not MatchRules.bracket_is_complete(b2) and MatchRules.bracket_champion(b2) == -1,
+		"a fresh bracket has no champion")
+	var f2: Dictionary = MatchRules.bracket_match(b2, 0, 0)
+	_check(int(f2["a"]) >= 0 and int(f2["b"]) >= 0 and int(f2["a"]) != int(f2["b"])
+		and not bool(f2["done"]), "the final pairs both players")
+	_check(MatchRules.bracket_locate(b2, 0, int(f2["a"])) == {"match": 0, "slot": "a"}
+		and MatchRules.bracket_locate(b2, 0, int(f2["b"])) == {"match": 0, "slot": "b"},
+		"bracket_locate finds a player's match and slot")
+	_check(MatchRules.bracket_locate(b2, 0, 7).is_empty() and MatchRules.bracket_locate(b2, 2, 0).is_empty(),
+		"bracket_locate returns {} for absent players and rounds")
+	_check(not MatchRules.bracket_record_winner(b2, 0, 0, 5), "a winner outside the match is rejected")
+	_check(not MatchRules.bracket_record_winner(b2, 1, 0, 0) and not MatchRules.bracket_record_winner(b2, 0, 3, 0),
+		"recording into a missing match or round is rejected")
+	_check(MatchRules.bracket_record_winner(b2, 0, 0, int(f2["a"])), "recording the final winner succeeds")
+	_check(MatchRules.bracket_is_complete(b2) and MatchRules.bracket_champion(b2) == int(f2["a"]),
+		"the final winner is the champion")
+	_check(MatchRules.bracket_exit_round(b2, int(f2["b"])) == 0
+		and MatchRules.bracket_exit_round(b2, int(f2["a"])) == 0, "both finalists appear only in the final round")
+	_check(not MatchRules.bracket_record_winner(b2, 0, 0, int(f2["b"])), "a decided match cannot be re-recorded")
+	# A final abandoned by both players completes with no champion.
+	var dead2 := MatchRules.build_bracket(2, 11)
+	var dead2_ok: bool = MatchRules.bracket_record_winner(dead2, 0, 0, -1)
+	_check(dead2_ok and MatchRules.bracket_is_complete(dead2) and MatchRules.bracket_champion(dead2) == -1,
+		"a dead 2-player final completes with no champion")
+	_check(MatchRules.bracket_lines(dead2, ["A", "B"])[0].contains("no result"),
+		"a dead final shows 'no result' in the bracket")
+	# A match closed while both players are still listed also shows no result.
+	var dead_line_b := MatchRules.build_bracket(4, 9)
+	MatchRules.bracket_record_winner(dead_line_b, 0, 0, -1)
+	_check((MatchRules.bracket_lines(dead_line_b, ["A", "B", "C", "D"])[0] as String).contains("no result"),
+		"a match closed with both slots filled shows 'no result'")
+
+	# Same seed => same draw; different seeds shuffle it.
+	var d1 := MatchRules.build_bracket(8, 4242)
+	var d2 := MatchRules.build_bracket(8, 4242)
+	_check(_bracket_signature(d1) == _bracket_signature(d2), "the same shuffle seed draws the same bracket")
+	_check(_bracket_signature(MatchRules.build_bracket(8, 0)) == _bracket_signature(MatchRules.build_bracket(8, 1)),
+		"seed 0 falls back to a fixed non-zero seed")
+	var seen := {}
+	for s in range(1, 24):
+		seen[_bracket_signature(MatchRules.build_bracket(8, s))] = true
+	_check(seen.size() > 1, "different seeds shuffle the draw")
+	_check(MatchRules.build_bracket(1, 5)["player_count"] == 2
+		and MatchRules.build_bracket(20, 5)["player_count"] == 8, "bracket player counts are clamped to 2–8")
+	_check(MatchRules.build_bracket(20, 5)["size"] == 8, "an oversized request still makes an 8-slot bracket")
+
+	var names8 := ["A", "B", "C", "D", "E", "F", "G", "H"]
+	var b8 := MatchRules.build_bracket(8, 4242)
+	_check(int(b8["size"]) == 8 and (b8["rounds"] as Array).size() == 3, "8 players fill a three-round bracket")
+	_check((b8["rounds"][0] as Array).size() == 4 and (b8["rounds"][1] as Array).size() == 2
+		and (b8["rounds"][2] as Array).size() == 1, "8-player bracket is 4 quarterfinals, 2 semifinals, 1 final")
+	var r0_ok := true
+	var r0_seen := {}
+	for raw in (b8["rounds"][0] as Array):
+		var m: Dictionary = raw
+		if int(m["a"]) < 0 or int(m["b"]) < 0 or bool(m["done"]) or int(m["a"]) == int(m["b"]):
+			r0_ok = false
+		r0_seen[int(m["a"])] = true
+		r0_seen[int(m["b"])] = true
+	_check(r0_ok and r0_seen.size() == 8, "every player starts in exactly one live first-round match")
+	var played8 := _play_out_bracket(b8, true)
+	_check(played8 == 7, "an 8-player tournament plays seven bouts")
+	_check(MatchRules.bracket_is_complete(b8) and MatchRules.bracket_champion(b8) >= 0,
+		"playing out the bracket crowns a champion")
+	var final8: Dictionary = MatchRules.bracket_match(b8, 2, 0)
+	_check(MatchRules.bracket_champion(b8) == int(final8["winner"]), "the champion is the winner of the final")
+	# Winners always sit in slot a in this simulation, so the champion is a
+	# chain of slot-a winners: every round's slot a holds the previous a winner.
+	var semi8a: Dictionary = MatchRules.bracket_match(b8, 1, 0)
+	var semi8b: Dictionary = MatchRules.bracket_match(b8, 1, 1)
+	_check(int(semi8a["a"]) >= 0 and int(semi8a["b"]) >= 0 and int(semi8b["a"]) >= 0
+		and int(semi8b["b"]) >= 0, "quarterfinal winners fill both semifinals")
+	_check(int(final8["a"]) == int(semi8a["winner"]) and int(final8["b"]) == int(semi8b["winner"]),
+		"semifinal winners meet in the final (even match feeds slot a, odd feeds slot b)")
+
+	# Odd counts: power-of-two bracket with first-round byes.
+	for n in [3, 5, 6, 7]:
+		var bn := MatchRules.build_bracket(n, 77)
+		var expected_size := 4 if n <= 4 else 8
+		_check(int(bn["size"]) == expected_size, "%d players expand to a %d-slot bracket" % [n, expected_size])
+		var rounds_n: Array = bn["rounds"]
+		_check(rounds_n.size() == MatchRules.bracket_rounds(n), "%d players take %d rounds" % [n, rounds_n.size()])
+		var first: Array = rounds_n[0]
+		var byes := 0
+		var real := 0
+		var seen_n := {}
+		for raw in first:
+			var mt: Dictionary = raw
+			var a := int(mt["a"])
+			var b := int(mt["b"])
+			if a < 0:
+				continue
+			seen_n[a] = true
+			if b < 0:
+				byes += 1
+				if not (bool(mt["done"]) and int(mt["winner"]) == a):
+					byes = -999
+			else:
+				real += 1
+				_check(b >= 0 and b < n and b != a and not bool(mt["done"]),
+					"%d players: real first-round match waits to be played" % n)
+				seen_n[b] = true
+		_check(byes == expected_size - n, "%d players get %d first-round byes" % [n, expected_size - n])
+		_check(real == (n - (expected_size - n)) / 2, "%d players: remaining field is paired into 1v1 matches" % n)
+		_check(seen_n.size() == n, "%d players: every player appears exactly once in round 1" % n)
+		var carried := true
+		var next_round: Array = rounds_n[1]
+		for m in range(first.size()):
+			var mt: Dictionary = first[m]
+			if not bool(mt.get("done", false)):
+				continue
+			var nm: Dictionary = next_round[m / 2]
+			var slot := "a" if m % 2 == 0 else "b"
+			if int(nm[slot]) != int(mt["winner"]):
+				carried = false
+		_check(carried, "%d players: byes carry into the next round's slots" % n)
+		var played_n := _play_out_bracket(bn, true)
+		_check(played_n == n - 1, "%d players: the tournament plays %d bouts" % [n, n - 1])
+		_check(MatchRules.bracket_is_complete(bn) and MatchRules.bracket_champion(bn) >= 0
+			and MatchRules.bracket_champion(bn) < n, "%d players: the bracket completes with a real champion" % n)
+		var all_in := true
+		for r in range(rounds_n.size()):
+			if not MatchRules.bracket_round_complete(bn, r):
+				all_in = false
+		_check(all_in, "%d players: every round is marked complete" % n)
+		_check(MatchRules.bracket_exit_round(bn, int(MatchRules.bracket_champion(bn)))
+			== rounds_n.size() - 1, "%d players: the champion's exit round is the final" % n)
+		# Playing the other side out gives a different champion on the same draw.
+		var bn_b := MatchRules.build_bracket(n, 77)
+		_play_out_bracket(bn_b, false)
+		_check(MatchRules.bracket_champion(bn_b) >= 0 and _bracket_signature(bn_b) != _bracket_signature(bn),
+			"%d players: slot-b winners follow the other half of the bracket" % n)
+
+	# A match whose feeders both ended without a winner is closed as dead and
+	# never mistaken for a bye before the previous round is decided.
+	var dead4 := MatchRules.build_bracket(4, 21)
+	_check(not bool(MatchRules.bracket_match(dead4, 1, 0)["done"]),
+		"an untouched later round is not auto-decided")
+	_check(MatchRules.bracket_record_winner(dead4, 0, 0, -1) and MatchRules.bracket_record_winner(dead4, 0, 1, -1),
+		"matches can be closed with no winner when everyone left")
+	_check(MatchRules.bracket_is_complete(dead4) and MatchRules.bracket_champion(dead4) == -1,
+		"a dead final completes the bracket with no champion")
+	_check(bool(MatchRules.bracket_match(dead4, 1, 0)["done"]) and int(MatchRules.bracket_match(dead4, 1, 0)["winner"]) == -1,
+		"the final between two dead feeders is closed with winner -1")
+	# Walkover: one feeder dead, the other alive => the live player advances.
+	var wo4 := MatchRules.build_bracket(4, 21)
+	_check(MatchRules.bracket_record_winner(wo4, 0, 0, int(MatchRules.bracket_match(wo4, 0, 0)["a"])),
+		"first semifinal feeder is decided")
+	var live_a := int(MatchRules.bracket_match(wo4, 0, 0)["a"])
+	_check(MatchRules.bracket_record_winner(wo4, 0, 1, -1), "second semifinal feeder ends with no winner")
+	var wfinal: Dictionary = MatchRules.bracket_match(wo4, 1, 0)
+	_check(bool(wfinal["done"]) and int(wfinal["winner"]) == live_a and int(wfinal["a"]) == live_a
+		and int(wfinal["b"]) == -1, "a walkover carries the remaining player into the next round")
+	_check(MatchRules.bracket_champion(wo4) == live_a, "walkover chain crowns the remaining player")
+
+	# Bracket text lines used by every overlay.
+	var bl := MatchRules.bracket_lines(MatchRules.build_bracket(3, 5), ["Alice", "Bob", "Cara"])
+	_check(bl.size() == 2 and bl[0].begins_with("SEMIFINAL: ") and bl[1].begins_with("FINAL: "),
+		"bracket lines carry one labelled line per round")
+	_check(bl[0].contains("— bye") and bl[0].contains(" vs "), "bracket lines mark byes and live matches")
+	_check(bl[1].contains("awaiting opponent"), "a later-round empty slot awaits its feeder")
+	var done_b := MatchRules.build_bracket(3, 5)
+	var f3: Dictionary = MatchRules.bracket_match(done_b, 0, 1)
+	MatchRules.bracket_record_winner(done_b, 0, 1, int(f3["a"]))
+	var done_final: Dictionary = MatchRules.bracket_match(done_b, 1, 0)
+	MatchRules.bracket_record_winner(done_b, 1, 0, int(done_final["a"]))
+	var done_names := ["Odd", "Even", "Third"]
+	var fin_a := int(done_final["a"])
+	var fin_b := int(done_final["b"])
+	var lines_done := MatchRules.bracket_lines(done_b, done_names)
+	_check(lines_done[1].contains("%s def. %s" % [done_names[fin_a], done_names[fin_b]]),
+		"decided matches read '<winner> def. <loser>'")
+	_check(MatchRules.bracket_lines(MatchRules.build_bracket(4, 9), ["A", "B", "C", "D"])[0].contains("QUARTERFINAL")
+		== false and MatchRules.bracket_lines(MatchRules.build_bracket(4, 9), ["A", "B", "C", "D"])[0].begins_with("SEMIFINAL: "),
+		"a 4-player bracket starts at the semifinal")
+	_check(MatchRules.bracket_lines(MatchRules.build_bracket(5, 9), ["A", "B", "C", "D", "E"])[0].begins_with("QUARTERFINAL: "),
+		"a 5-player bracket starts at the quarterfinal")
+	# A round whose feeders all vanished still renders a line.
+	var dead_line: Array[String] = MatchRules.bracket_lines(dead4, ["A", "B", "C", "D"])
+	_check(dead_line.size() == 2 and dead_line[1].begins_with("FINAL: "),
+		"a dead final still renders its round line")
+
+
+func _test_bout_winner() -> void:
+	print("\n[1v1 bout rules]")
+	var goal_fast := {"won": true, "lines": 40, "score": 500, "elapsed": 50.0}
+	var goal_slow := {"won": true, "lines": 40, "score": 900, "elapsed": 70.0}
+	var out_big := {"won": false, "lines": 38, "score": 9000, "elapsed": 60.0}
+	var out_small := {"won": false, "lines": 10, "score": 1000, "elapsed": 60.0}
+	_check(MatchRules.bout_winner(goal_slow, out_big) == 0, "reaching the goal beats topping out (first slot)")
+	_check(MatchRules.bout_winner(out_big, goal_slow) == 1, "reaching the goal wins from either slot")
+	_check(MatchRules.bout_winner(goal_fast, goal_slow) == 0, "two goal runs go to the faster time (first faster)")
+	_check(MatchRules.bout_winner(goal_slow, goal_fast) == 1, "two goal runs go to the faster time (second faster)")
+	_check(MatchRules.bout_winner(out_big, out_small) == 0, "two unfinished runs go to more lines first")
+	_check(MatchRules.bout_winner(out_small, out_big) == 1, "more lines wins from either slot")
+	_check(MatchRules.bout_winner({"won": false, "lines": 20, "score": 300, "elapsed": 40.0},
+		{"won": false, "lines": 20, "score": 500, "elapsed": 50.0}) == 1,
+		"equal lines go to the higher score")
+	_check(MatchRules.bout_winner({"won": false, "lines": 20, "score": 300, "elapsed": 40.0},
+		{"won": false, "lines": 20, "score": 300, "elapsed": 50.0}) == 0,
+		"equal lines and score go to the faster run")
+	_check(MatchRules.bout_winner({"won": false, "lines": 5, "score": 100, "elapsed": 30.0},
+		{"won": false, "lines": 5, "score": 100, "elapsed": 30.0}) == 0,
+		"a dead heat goes to the first-listed player")
+	_check(MatchRules.bout_winner({"won": true, "lines": 40, "score": 100, "elapsed": 60.0},
+		{"won": true, "lines": 40, "score": 800, "elapsed": 60.0}) == 0,
+		"two goal runs at the same time go to the first-listed player")
+	_check(MatchRules.bout_winner({}, goal_fast) == 1, "a missing first run loses to a finished one")
+	_check(MatchRules.bout_winner({}, {}) == 0, "two empty runs are a dead heat")
+
+
 # ------------------------------------------------------------ party manager
 
 func _test_party_manager() -> void:
@@ -552,7 +898,16 @@ func _test_party_manager() -> void:
 	_check(pm.mode == "versus" and pm.goal == 40, "unknown mode/goal fall back safely")
 	_check(pm.players.size() == 2, "a one-player party is padded to two players")
 	pm.start_party("versus", 40, ["A", "B", "C", "D", "E", "F"])
-	_check(pm.players.size() == 4, "a party is capped at four players")
+	_check(pm.players.size() == 6, "a six-player party is kept whole")
+	pm.start_party("powerup", 40, ["A", "B", "C", "D", "E", "F", "G", "H"])
+	_check(pm.players.size() == 8 and pm.mode == "powerup" and not pm.tournament,
+		"an eight-player power-up party starts in race format")
+	_check(pm.results.size() == 8 and pm.players[7] == "H", "eight-player party tracks eight turns")
+	_check(int(pm.standings()[7].get("rank", 0)) == 8 and bool(pm.standings()[0].get("pending", false)),
+		"eight-player standings list all eight before anyone plays")
+	pm.start_party("versus", 40, ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])
+	_check(pm.players.size() == 8, "a party is capped at eight players")
+	_check(pm.standings().size() == 8 and not pm.tournament, "all-play race is unchanged for eight players")
 	pm.start_party("versus", 40, ["", " ", "Cara"])
 	_check(pm.players[0] == "PLAYER 1" and pm.players[1] == "PLAYER 2", "blank names get fallbacks")
 	_check(pm.results.size() == 3 and pm.results[0] == null, "results start empty")
@@ -581,6 +936,208 @@ func _test_party_manager() -> void:
 	_check(not pm.active and pm.players.is_empty(), "clear ends the party")
 	pm.free()
 	_check(s1 != 0, "party seeds are non-zero")
+
+
+# ------------------------------------------------------- party tournament
+
+func _test_party_tournament() -> void:
+	print("\n[Pass & Play tournament]")
+	# A 2-player tournament is a single final played over two runs.
+	var t = load("res://scripts/autoload/party_manager.gd").new()
+	t.start_party("versus", 40, ["Alice", "Bob"], true, 12345)
+	_check(t.active and t.tournament and t.players.size() == 2, "two-player tournament starts active")
+	_check(t.bracket_rounds() == 1 and t.tournament_round_name() == "FINAL",
+		"a two-player tournament is a single final")
+	_check(not t.bracket.is_empty() and t.match_history.is_empty(), "the bracket is drawn, no results yet")
+	var bout: Dictionary = t.tournament_match()
+	_check(not bout.is_empty() and int(bout.get("b", -1)) >= 0 and t.leg == 0,
+		"the final starts with its first leg")
+	var a_idx: int = t.turn
+	var a_name: String = t.current_player()
+	var b_name: String = t.tournament_opponent_name()
+	var b_idx: int = t.tournament_opponent_index()
+	_check(a_name != b_name and b_idx != a_idx and b_idx >= 0 and b_idx < 2,
+		"the draw pairs the two finalists")
+	_check(t.tournament_match_label() == "FINAL · MATCH 1 OF 1", "match label names the round and match")
+	_check(t.champion_index() == -1 and not t.tournament_complete() and not t.is_last_turn(),
+		"no champion before the bout is played")
+	_check(not t.bout_resolved(), "the bout is not resolved at the start")
+	_check(int(t.next_up_preview().get("leg", -1)) == 1 and int(t.next_up_preview().get("player", -1)) == b_idx
+		and int(t.next_up_preview().get("opponent", -1)) == a_idx,
+		"next-up preview points at the second leg and its opponent")
+	var seed_before: int = t.seed_value
+
+	t.record_result({"lines": 40, "score": 1200, "elapsed": 50.0, "won": true})
+	_check(t.leg == 0 and t.tournament_opponent_name() == b_name,
+		"recording the first run keeps the second player as the opponent")
+	_check(t.match_history.is_empty() and not MatchRules.bracket_round_complete(t.bracket, 0),
+		"the bout is not decided after one run")
+	_check(t.first_leg_result().size() > 0 and int(t.first_leg_result().get("lines", 0)) == 40
+		and str(t.first_leg_result().get("name", "")) == a_name,
+		"the first-leg result (and its mark) is available for the handoff")
+	var leg0_preview: Dictionary = t.next_up_preview()
+	_check(int(leg0_preview.get("leg", -1)) == 1 and int(leg0_preview.get("player", -1)) == b_idx,
+		"next-up preview hands the device to the second player")
+
+	t.advance()
+	_check(t.leg == 1 and t.current_player() == b_name and t.turn == b_idx,
+		"advance starts the second leg with the opponent")
+	_check(t.tournament_opponent_name() == a_name, "during the second leg the opponent is the first player")
+	_check(t.next_up_preview().is_empty(), "a two-player final has no further match to preview")
+	_check(not t.bout_resolved() and t.match_history.is_empty(), "the bout still waits for the second run")
+	t.record_result({"lines": 40, "score": 900, "elapsed": 70.0, "won": true})
+	_check(t.match_history.size() == 1, "the second run closes the bout")
+	var rec: Dictionary = t.match_history[0]
+	_check(int(rec.get("round", -1)) == 0 and int(rec.get("match", -1)) == 0
+		and str(rec.get("round_name", "")) == "FINAL", "history records the round and match")
+	_check(str(rec.get("winner_name", "")) == a_name and str(rec.get("loser_name", "")) == b_name
+		and int(rec.get("winner", -1)) == a_idx and int(rec.get("loser", -1)) == b_idx,
+		"the faster goal run wins the bout")
+	_check(int(rec["first"].get("lines", 0)) == 40 and int(rec["second"].get("lines", 0)) == 40
+		and int(rec["first"].get("player", -1)) == a_idx and int(rec["second"].get("player", -1)) == b_idx,
+		"history keeps both runs tagged with their player index")
+	_check(t.bout_resolved() and t.tournament_complete() and t.champion_index() == a_idx
+		and t.champion_name() == a_name, "the bout winner is the champion")
+	_check(t.seed_value == seed_before, "both legs share the tournament seed")
+	_check(t.tournament_match().is_empty() and t.next_up_preview().is_empty(),
+		"no match remains after the final")
+	_check(t.is_last_turn(), "the final is the last turn")
+	t.advance()
+	_check(t.tournament_complete() and t.turn == a_idx,
+		"advancing after the final leaves the cursor on the champion")
+	var board: Array = t.tournament_standings()
+	_check(board.size() == 2 and int(board[0]["rank"]) == 1 and str(board[0]["name"]) == a_name
+		and bool(board[0]["won"]) and int(board[0]["id"]) == a_idx, "the champion tops the final standings")
+	_check(int(board[1]["rank"]) == 2 and str(board[1]["name"]) == b_name and not bool(board[1]["won"]),
+		"the beaten finalist is second")
+	_check(int(board[0]["lines"]) == 40 and int(board[0]["score"]) == 1200
+		and int(board[1]["lines"]) == 40 and int(board[1]["score"]) == 900,
+		"standings total each player's lines and score")
+	_check(not t.has_result(0), "tournament runs do not leak into the race results array")
+
+	# Rematch: same players, fresh draw, empty history.
+	t.reset_results()
+	_check(t.tournament and not t.tournament_complete() and t.match_history.is_empty()
+		and t.leg == 0 and t.champion_index() == -1 and t.first_leg_result().is_empty(),
+		"rematch redraws the bracket and clears tournament history")
+	_check(t.bracket_rounds() == 1 and not t.tournament_match().is_empty(),
+		"a rematch starts with a fresh final")
+
+	# Second leg ties on goal but is slower -> first player still advances.
+	var ra: int = t.turn
+	t.record_result({"lines": 40, "score": 2000, "elapsed": 40.0, "won": true})
+	t.advance()
+	t.record_result({"lines": 40, "score": 100, "elapsed": 80.0, "won": true})
+	_check(t.champion_index() == ra, "the faster goal run wins even with a lower score")
+	# Top-out with more lines beats a top-out with fewer lines.
+	t.reset_results()
+	var rb: int = t.turn
+	t.record_result({"lines": 35, "score": 500, "elapsed": 80.0, "won": false})
+	t.advance()
+	t.record_result({"lines": 12, "score": 900, "elapsed": 30.0, "won": false})
+	_check(t.champion_index() == rb, "when both top out, more lines wins the bout")
+	# Goal beats a top-out with more lines.
+	t.reset_results()
+	var rc_a: int = t.turn
+	var rc_b: int = t.tournament_opponent_index()
+	t.record_result({"lines": 39, "score": 9000, "elapsed": 90.0, "won": false})
+	t.advance()
+	t.record_result({"lines": 40, "score": 400, "elapsed": 120.0, "won": true})
+	_check(t.champion_index() == rc_b and rc_b != rc_a, "the second player can win the bout with a goal run")
+
+	# Power-Up tournaments use the same bracket.
+	t.start_party("powerup", 40, ["P1", "P2"], true, 55)
+	_check(t.tournament and t.mode == "powerup" and t.goal == 40, "a power-up tournament keeps its mode")
+	var pw_a: int = t.turn
+	t.record_result({"lines": 40, "score": 100, "elapsed": 60.0, "won": true})
+	t.advance()
+	t.record_result({"lines": 5, "score": 100, "elapsed": 20.0, "won": false})
+	_check(t.tournament_complete() and t.champion_index() == pw_a, "a power-up tournament completes")
+
+	# Every field size 2–8 runs a full single-elimination event.
+	for n in range(2, 9):
+		var tn = load("res://scripts/autoload/party_manager.gd").new()
+		var names: Array = []
+		for i in range(n):
+			names.append("P%d" % (i + 1))
+		tn.start_party("versus", 40, names, true, 1000 + n)
+		_check(tn.tournament and tn.players.size() == n, "%d-player tournament starts" % n)
+		_check(tn.tournament_round_name() == MatchRules.bracket_round_name(0, tn.bracket_rounds()),
+			"%d-player tournament starts in the right round" % n)
+		var bouts := 0
+		var guard := 0
+		var leg_mismatch := false
+		var ids_ok := true
+		while not tn.tournament_complete() and guard < 80:
+			guard += 1
+			var mt: Dictionary = tn.tournament_match()
+			if mt.is_empty():
+				break
+			if tn.leg != 0 or tn.turn != int(mt.get("a", -1)):
+				leg_mismatch = true
+			var first_idx: int = tn.turn
+			# First leg: the lower-indexed player reaches the goal.
+			tn.record_result({"lines": 40, "score": 1000, "elapsed": 40.0, "won": true})
+			tn.advance()
+			if tn.leg != 1 or tn.turn != int(mt.get("b", -1)) or tn.tournament_opponent_index() != first_idx:
+				leg_mismatch = true
+			# Second leg: the opponent tops out.
+			tn.record_result({"lines": 6, "score": 200, "elapsed": 30.0, "won": false})
+			tn.advance()
+			if tn.match_history.size() != bouts + 1:
+				ids_ok = false
+			else:
+				var hr: Dictionary = tn.match_history.back()
+				if int(hr.get("winner", -1)) != first_idx:
+					ids_ok = false
+			bouts += 1
+		_check(not leg_mismatch, "%d players: each bout runs first leg then second leg for the right player" % n)
+		_check(bouts == n - 1, "%d players: the tournament plays %d bouts" % [n, n - 1])
+		_check(tn.tournament_complete() and tn.tournament_match().is_empty(),
+			"%d players: no match remains once the champion is crowned" % n)
+		var champ: int = tn.champion_index()
+		_check(champ >= 0 and champ == int(tn.match_history.back().get("winner", -1))
+			and tn.champion_name() == tn.players[champ], "%d players: the last bout winner is the champion" % n)
+		_check(ids_ok, "%d players: the first-leg player advances every bout" % n)
+		var table: Array = tn.tournament_standings()
+		_check(table.size() == n, "%d players: final standings list the whole field" % n)
+		var ranks_ok := true
+		var unique := {}
+		for e in table:
+			unique[str(e.get("name", ""))] = true
+		for i in range(table.size()):
+			if int(table[i].get("rank", 0)) != i + 1:
+				ranks_ok = false
+		_check(ranks_ok and unique.size() == n, "%d players: standings have ranks 1..%d with every name once" % [n, n])
+		_check(int(table[0]["id"]) == champ and bool(table[0]["won"]),
+			"%d players: the champion ranks first" % n)
+		var runner_up := -1
+		for e in tn.match_history:
+			if int(e.get("round", -1)) == tn.bracket_rounds() - 1:
+				runner_up = int(e.get("loser", -1))
+		_check(runner_up >= 0 and int(table[1]["id"]) == runner_up,
+			"%d players: the beaten finalist ranks second" % n)
+		# Losers of an earlier round never rank above a later-round loser.
+		var ordered := true
+		for i in range(table.size() - 1):
+			if int(table[i].get("exit", -1)) < int(table[i + 1].get("exit", -1)):
+				ordered = false
+		_check(ordered, "%d players: later-round losers rank higher" % n)
+		_check(tn.bracket_lines().size() == tn.bracket_rounds(),
+			"%d players: bracket lines cover every round" % n)
+		var all_lines_ok := true
+		for line in tn.bracket_lines():
+			if line.contains(" vs ") or line.contains("awaiting"):
+				all_lines_ok = false
+		_check(all_lines_ok, "%d players: the finished bracket shows only decided bouts" % n)
+		tn.clear()
+		_check(not tn.active and not tn.tournament and tn.bracket.is_empty() and tn.match_history.is_empty(),
+			"%d players: clear resets the tournament state" % n)
+		tn.reset_results()
+		_check(tn.tournament_standings().is_empty() and tn.champion_index() == -1,
+			"%d players: clearing makes the tournament inert" % n)
+		tn.free()
+	t.free()
 
 
 ## Source text with whole-line comments removed, so "no garbage" checks look at
@@ -625,7 +1182,10 @@ func _test_net_play_contract() -> void:
 	_check(net_script.get_script_constant_map()["DISCOVERY_MAGIC"] == "BBGLOBBY",
 		"discovery packets carry the BBGLOBBY magic")
 	_check(net_script.get_script_constant_map()["MIN_PLAYERS"] == 2
-		and net_script.get_script_constant_map()["MAX_PLAYERS"] == 4, "LAN supports 2-4 players")
+		and net_script.get_script_constant_map()["MAX_PLAYERS"] == 8, "LAN supports 2-8 players")
+	_check(source.contains("tour_round_started"), "LAN exposes a tournament round signal")
+	_check(source.contains("is_tournament") and source.contains("bracket_data"),
+		"match start carries the tournament bracket to clients")
 	# Discovery packet format round-trip (pure helpers).
 	var packet: String = net_script.make_discovery_packet("Host", 2, false)
 	_check(packet.begins_with("BBGLOBBY|1|"), "discovery packet starts with magic and version")
@@ -639,5 +1199,243 @@ func _test_net_play_contract() -> void:
 		"wrong discovery version is ignored")
 	_check(net_script.parse_discovery_packet("").is_empty(), "empty discovery packet is ignored")
 	var clean: Dictionary = net_script.parse_discovery_packet(net_script.make_discovery_packet("a|b", 9, true))
-	_check(str(clean.get("name", "")) == "a/b" and int(clean.get("count", 0)) == 4
-		and bool(clean.get("in_match", false)), "discovery payload is sanitised and clamped")
+	_check(str(clean.get("name", "")) == "a/b" and int(clean.get("count", 0)) == 8
+		and bool(clean.get("in_match", false)), "discovery payload is sanitised and clamped to 8 players")
+	_check(int(net_script.parse_discovery_packet(net_script.make_discovery_packet("H", 0, false)).get("count", 0)) == 1,
+		"discovery player count never drops below 1")
+
+
+## A fresh NetPlay node configured as a host with the given roster of peer ids.
+func _net_host(ids: Array, seed: int) -> Node:
+	var np = load("res://scripts/autoload/net_play.gd").new()
+	np.session_active = true
+	np.is_host = true
+	np.tournament = true
+	np.match_running = true
+	np.match_over = false
+	np.match_mode = "versus"
+	np.goal = 40
+	np.tour_round = 0
+	np.champion_id = 0
+	np.order.clear()
+	for pid in ids:
+		np.order.append(int(pid))
+		np.players[int(pid)] = np._new_player(int(pid), "P%d" % int(pid), true)
+	np.bracket_order = np.order.duplicate()
+	np.bracket = MatchRules.build_bracket(ids.size(), seed)
+	return np
+
+
+func _test_net_play_tournament() -> void:
+	print("\n[LAN tournament contract]")
+	# A 5-player host lobby: 3 first-round byes and one live bout.
+	var np = _net_host([1, 11, 12, 13, 14], 4242)
+	_check(np.tournament_round_name() == "QUARTERFINAL", "a 5-player LAN tournament opens in the quarterfinal")
+	_check(np.bracket_order == [1, 11, 12, 13, 14] and np.bracket_index_of(13) == 3,
+		"bracket order maps bracket indices to peer ids")
+	_check(np.bracket_pid(0) == 1 and np.bracket_pid(-1) == 0 and np.bracket_pid(9) == 0,
+		"bracket_pid resolves in-range slots and rejects the rest")
+	_check(np.player_name_of(11) == "P11" and np.player_name_of(99) == "" and np.champion_name() == "",
+		"player names resolve by peer id and an empty champion has no name")
+	var live: Dictionary = MatchRules.bracket_match(np.bracket, 0, 3)
+	var a_idx := int(live["a"])
+	var b_idx := int(live["b"])
+	var a_pid := int(np.bracket_order[a_idx])
+	var b_pid := int(np.bracket_order[b_idx])
+	var bye_idx := int(MatchRules.bracket_match(np.bracket, 0, 2)["a"])
+	var bye_pid := int(np.bracket_order[bye_idx])
+	var bye0_pid := int(np.bracket_order[int(MatchRules.bracket_match(np.bracket, 0, 0)["a"])])
+	var a_info: Dictionary = np.tournament_match_for(a_pid)
+	var b_info: Dictionary = np.tournament_match_for(b_pid)
+	_check(bool(a_info.get("playing", false)) and int(a_info.get("opponent", 0)) == b_pid
+		and str(a_info.get("opponent_name", "")) == "P%d" % b_pid,
+		"a first-round player sees their opponent and is playing")
+	_check(bool(b_info.get("playing", false)) and int(b_info.get("opponent", 0)) == a_pid,
+		"the opponent sees the first player back")
+	_check(int(a_info.get("match", -1)) == 3 and int(a_info.get("round", -1)) == 0
+		and bool(a_info.get("bye", true)) == false and bool(a_info.get("won_match", true)) == false
+		and bool(a_info.get("lost_match", true)) == false and bool(a_info.get("done", true)) == false,
+		"live bout info has no bye or result flags")
+	_check(np.is_player_playing(a_pid) and np.is_player_playing(b_pid), "both bout players are live")
+	_check(not np.is_player_playing(bye_pid) and not np.is_player_eliminated(bye_pid),
+		"a bye player is neither playing nor eliminated")
+	var bye_info: Dictionary = np.tournament_match_for(bye_pid)
+	_check(bool(bye_info.get("bye", false)) and bool(bye_info.get("won_match", false))
+		and bool(bye_info.get("done", false)) and not bool(bye_info.get("playing", true))
+		and int(bye_info.get("opponent", -1)) == 0, "a bye player is already through")
+	_check(np.tournament_match_for(9999).is_empty() and not np.is_player_playing(9999)
+		and not np.is_player_eliminated(9999), "unknown peer ids are not in the bracket")
+	_check(np.bracket_names().size() == 5 and str(np.bracket_names()[0]) == "P1",
+		"bracket display names follow bracket order")
+	_check(np.bracket_lines().size() == 3 and np.bracket_lines()[0].begins_with("QUARTERFINAL: "),
+		"LAN bracket lines are ready for the overlays")
+	_check(not MatchRules.bracket_round_complete(np.bracket, 0), "round 0 is not complete before the bout is played")
+
+	# A bout only resolves after BOTH players report.
+	_check(not np._host_tour_resolve_match(0, 3), "a bout with no results cannot be resolved")
+	var pa: Dictionary = np.players[a_pid]
+	pa["finished"] = true
+	pa["won"] = true
+	pa["lines"] = 40
+	pa["score"] = 800
+	pa["elapsed"] = 55.0
+	(np.players[b_pid] as Dictionary)["finished"] = true
+	(np.players[b_pid] as Dictionary)["won"] = false
+	(np.players[b_pid] as Dictionary)["lines"] = 34
+	(np.players[b_pid] as Dictionary)["score"] = 5000
+	(np.players[b_pid] as Dictionary)["elapsed"] = 20.0
+	_check(bool(np.tournament_match_for(a_pid).get("playing", false))
+		and bool(np.is_player_playing(a_pid)), "a finished player still counts as in the bout until it resolves")
+	_check(np._host_tour_resolve_match(0, 3), "a bout resolves once both players have reported")
+	_check(int(MatchRules.bracket_match(np.bracket, 0, 3)["winner"]) == a_idx,
+		"the goal run beats the opponent's top-out in LAN")
+	_check(MatchRules.bracket_round_complete(np.bracket, 0), "round 0 completes with the last bout")
+	_check(not np._host_tour_resolve_match(0, 3), "a resolved bout cannot be resolved twice")
+	var sf0: Dictionary = MatchRules.bracket_match(np.bracket, 1, 0)
+	var sf1: Dictionary = MatchRules.bracket_match(np.bracket, 1, 1)
+	var bye0_idx := int(MatchRules.bracket_match(np.bracket, 0, 0)["a"])
+	var bye1_idx := int(MatchRules.bracket_match(np.bracket, 0, 1)["a"])
+	_check(int(sf0["a"]) == bye0_idx and int(sf0["b"]) == bye1_idx,
+		"two first-round bye winners meet in the first semifinal")
+	_check(int(sf1["a"]) == bye_idx and int(sf1["b"]) == a_idx,
+		"the third bye winner and the bout winner meet in the second semifinal")
+	_check(not bool(MatchRules.bracket_match(np.bracket, 1, 0)["done"])
+		and not bool(MatchRules.bracket_match(np.bracket, 1, 1)["done"]),
+		"semifinals with two known players are not auto-decided")
+	# Results sync from the host.
+	np.tour_round = 1
+	_check(np.tournament_round_name() == "SEMIFINAL", "moving to round 1 labels the semifinals")
+	var sf_info: Dictionary = np.tournament_match_for(bye_pid)
+	_check(int(sf_info.get("match", -1)) == 1 and bool(sf_info.get("playing", false))
+		and str(sf_info.get("opponent_name", "")) == "P%d" % a_pid,
+		"once its opponent is known, the bye player is playing the semifinal")
+	var a_after: Dictionary = np.tournament_match_for(a_pid)
+	_check(not bool(a_after.get("bye", true)) and not bool(a_after.get("done", true))
+		and int(a_after.get("match", -1)) == 1 and int(a_after.get("opponent", 0)) == bye_pid,
+		"the bout winner sees its live semifinal against the bye winner")
+	var elim: Dictionary = np.tournament_match_for(b_pid)
+	_check(elim.is_empty() and np.is_player_eliminated(b_pid) and not np.is_player_playing(b_pid),
+		"the beaten player is eliminated in the next round")
+	_check(np.is_player_eliminated(bye_pid) == false and np.is_player_playing(bye_pid),
+		"the bye winner is still alive in the semifinal round")
+	var table: Array = np._tournament_standings()
+	_check(table.size() == 5, "LAN standings list the whole field")
+	_check(int(table[0].get("exit", -1)) >= 1 and int(table[table.size() - 1]["id"]) == b_pid,
+		"a first-round loser ranks below players still alive")
+	for i in range(table.size()):
+		_check(int(table[i]["rank"]) == i + 1, "LAN standings rank %d is sequential" % (i + 1))
+
+	# Walkover: a player who leaves the lobby hands their opponent the bout.
+	var np2 = _net_host([1, 21, 22, 23], 13)
+	var m0: Dictionary = MatchRules.bracket_match(np2.bracket, 0, 0)
+	var w_a_idx := int(m0["a"])
+	var w_b_idx := int(m0["b"])
+	var w_a_pid := int(np2.bracket_order[w_a_idx])
+	var w_b_pid := int(np2.bracket_order[w_b_idx])
+	np2.players.erase(w_b_pid)
+	_check(int(np2.bracket_pid(w_b_idx)) == 0 and np2.bracket_pid(w_a_idx) == w_a_pid,
+		"a departed peer's bracket slot resolves to 0")
+	_check(not bool(np2.tournament_match_for(w_a_pid).get("done", true)),
+		"the bout is not decided before the walkover is resolved")
+	_check(np2._host_tour_resolve_match(0, 0), "a bout with a departed opponent resolves as a walkover")
+	_check(int(MatchRules.bracket_match(np2.bracket, 0, 0)["winner"]) == w_a_idx,
+		"the present player advances by walkover")
+	var other: Dictionary = MatchRules.bracket_match(np2.bracket, 0, 1)
+	_check(not bool(other.get("done", false)) and np2._host_tour_resolve_match(0, 1) == false,
+		"other bouts in the round are unaffected by a walkover")
+	# Both players gone: the bout is closed with no winner.
+	np2.players.erase(int(np2.bracket_order[int(other["a"])]))
+	np2.players.erase(int(np2.bracket_order[int(other["b"])]))
+	_check(np2._host_tour_resolve_match(0, 1), "a bout whose players both left still closes")
+	_check(int(MatchRules.bracket_match(np2.bracket, 0, 1)["winner"]) == -1
+		and bool(MatchRules.bracket_match(np2.bracket, 0, 1)["done"]),
+		"a bout with nobody left is recorded as no result")
+
+	# Champion and final standings bookkeeping.
+	var np3 = _net_host([1, 31, 32, 33], 88)
+	np3.players[1]["lines"] = 40
+	np3.players[1]["score"] = 1200
+	np3.players[31]["lines"] = 20
+	np3.players[31]["score"] = 900
+	np3.champion_id = 1
+	np3.match_over = true
+	np3.winner_id = 1
+	np3.final_standings = np3._tournament_standings()
+	var t3: Array = np3.final_standings
+	_check(t3.size() == 4 and int(t3[0]["id"]) == 1 and bool(t3[0]["won"]) and int(t3[0]["rank"]) == 1,
+		"the champion tops the LAN final standings")
+	_check(np3.champion_name() == "P1", "the champion name resolves for the final overlay")
+	_check(np3.is_player_eliminated(31) and not np3.is_player_eliminated(1),
+		"after the final everyone except the champion is eliminated")
+	# No champion (dead final): everyone is eliminated and champion_name is empty.
+	np3.champion_id = 0
+	np3.winner_id = 0
+	_check(np3.champion_name() == "" and np3.is_player_eliminated(1), "no champion leaves the title empty")
+
+	# Client-side contract: _cli_start sets up the tournament state, _cli_tour_sync
+	# and _cli_tour_round update it without touching host state.
+	var cl = load("res://scripts/autoload/net_play.gd").new()
+	cl.session_active = true
+	cl.is_host = false
+	var roster: Dictionary = {}
+	for pid in [1, 41, 42, 43]:
+		roster[pid] = cl._new_player(pid, "C%d" % pid, true)
+	var cbracket := MatchRules.build_bracket(4, 99)
+	var started := [0]
+	cl.match_started.connect(func() -> void: started[0] += 1)
+	cl._cli_start("powerup", 40, 777, [1, 41, 42, 43], roster, true, cbracket.duplicate(true),
+		[1, 41, 42, 43], 0)
+	_check(started[0] == 1 and cl.match_running and cl.tournament and cl.match_mode == "powerup"
+		and cl.seed_value == 777 and cl.goal == 40, "a client accepts a tournament match start")
+	_check(not cl.bracket.is_empty() and cl.bracket_order == [1, 41, 42, 43] and cl.tour_round == 0
+		and cl.champion_id == 0, "a client stores the bracket, order and round from the start packet")
+	_check(cl.players.size() == 4 and not cl.is_host, "a client stores the full roster")
+	var round_signals := [0]
+	var seen_rounds: Array = []
+	cl.tour_round_started.connect(func(r: int) -> void:
+		round_signals[0] += 1
+		seen_rounds.append(r))
+	var next_roster: Dictionary = {}
+	for pid in [1, 41, 42, 43]:
+		next_roster[pid] = cl._new_player(pid, "C%d" % pid, true)
+	cl.local_finished = true
+	cl.local_won = true
+	cl.match_over = true
+	cl._cli_tour_round(1, cbracket.duplicate(true), next_roster)
+	_check(round_signals[0] == 1 and seen_rounds == [1], "_cli_tour_round announces the new round")
+	_check(cl.tour_round == 1 and not cl.local_finished and not cl.local_won and not cl.match_over
+		and cl.final_standings.is_empty(), "_cli_tour_round resets per-round client state")
+	cl.champion_id = 0
+	cl.tour_round = 0
+	cl._cli_tour_sync(1, cbracket.duplicate(true), 43)
+	_check(cl.tour_round == 1 and cl.champion_id == 43 and cl.champion_name() == "C43",
+		"_cli_tour_sync applies the round and champion")
+	cl._cli_match_over(43, [{"id": 43, "name": "C43", "rank": 1, "lines": 40, "score": 0, "elapsed": 1.0, "won": true}])
+	_check(cl.match_over and cl.winner_id == 43 and cl.champion_id == 43 and not cl.local_won,
+		"a client that is not the champion loses the tournament match")
+	cl.champion_id = 1
+	cl.tournament = true
+	cl.match_over = false
+	cl._cli_match_over(1, [{"id": 1, "name": "C1", "rank": 1, "lines": 40, "score": 0, "elapsed": 1.0, "won": true}])
+	_check(cl.local_won, "the client whose peer id is champion wins the tournament match")
+	cl._cli_back_to_lobby({"order": [1, 41, 42, 43], "players": next_roster, "running": false,
+		"mode": "powerup", "tournament": true})
+	_check(not cl.match_running and cl.tournament and cl.match_over == false and cl.bracket.is_empty()
+		and cl.bracket_order.is_empty() and cl.champion_id == 0 and cl.tour_round == 0,
+		"returning to the lobby drops the bracket but keeps the host's tournament format")
+	_check(cl.match_mode == "powerup" and cl.players.size() == 4, "lobby state restores mode and roster")
+	# Inert defaults: a plain node without a session ignores client packets.
+	var idle = load("res://scripts/autoload/net_play.gd").new()
+	var idle_rounds := [0]
+	idle.tour_round_started.connect(func(_r: int) -> void: idle_rounds[0] += 1)
+	idle._cli_start("versus", 40, 1, [1, 2], {}, true, {}, [], 0)
+	idle._cli_tour_round(1, {}, {})
+	idle._cli_tour_sync(1, {}, 1)
+	_check(not idle.match_running and idle_rounds[0] == 0 and idle.tour_round == 0 and idle.champion_id == 0,
+		"client packets are ignored without an active session")
+	_check(idle.tournament_match_for(1).is_empty(), "a non-tournament session has no match info")
+	idle.free()
+	cl.free()
+	np3.free()
+	np2.free()
+	np.free()

@@ -144,13 +144,16 @@ func _default_data() -> Dictionary:
 			"lines": 0,
 			"score_sum": 0,
 			"longest": 0.0,
-			"best_score": {"classic": 0, "champions": 0, "impossible": 0, "powerup": 0},
-			"best_level": {"classic": 0, "champions": 0, "impossible": 0, "powerup": 0},
-			"best_lines": {"classic": 0, "champions": 0, "impossible": 0, "powerup": 0},
+			"best_score": {"classic": 0, "champions": 0, "impossible": 0},
+			"best_level": {"classic": 0, "champions": 0, "impossible": 0},
+			"best_lines": {"classic": 0, "champions": 0, "impossible": 0},
 		},
 		"leaderboard": [],
 		"milestones": {},
 		"online": {"pending": []},
+		## Records from retired solo modes, kept out of the active boards.
+		## 1.4.0 archives solo Power-Up here (key "powerup").
+		"legacy": {},
 	}
 
 
@@ -192,15 +195,62 @@ func _migrate() -> void:
 		if table.has("original"):
 			table["classic"] = table["original"]
 			table.erase("original")
-		# Older saves predate the impossible mode. Give every mode a bucket so
-		# a new mode can never write into a missing key.
+		# Older saves predate the impossible mode. Give every solo mode a bucket
+		# so a new mode can never write into a missing key.
 		for mode in Branding.MODES:
 			if not table.has(mode):
 				table[mode] = 0
+		stats[bucket] = table
 	var board: Array = data.get("leaderboard", [])
 	for entry in board:
 		if typeof(entry) == TYPE_DICTIONARY and str(entry.get("mode", "")) == "original":
 			entry["mode"] = "classic"
+	# 1.4.0: Power-Up became a multiplayer-only mode. Solo Power-Up history from
+	# older saves (leaderboard entries and per-mode bests) is moved into a
+	# hidden archive under data["legacy"]["powerup"] so nothing is silently
+	# destroyed, then removed from the active boards and stats buckets, which
+	# only cover the solo modes in Branding.MODES. Running this again on an
+	# already-migrated save is a no-op that keeps the archive intact.
+	var legacy: Dictionary = {}
+	if typeof(data.get("legacy", null)) == TYPE_DICTIONARY:
+		legacy = (data["legacy"] as Dictionary).duplicate(true)
+	var archived: Dictionary = {}
+	if typeof(legacy.get("powerup", null)) == TYPE_DICTIONARY:
+		archived = legacy["powerup"]
+	var archived_entries: Array = []
+	if typeof(archived.get("leaderboard", null)) == TYPE_ARRAY:
+		archived_entries = (archived["leaderboard"] as Array).duplicate(true)
+	var kept_board: Array = []
+	for entry in board:
+		if typeof(entry) == TYPE_DICTIONARY and str(entry.get("mode", "")) == "powerup":
+			archived_entries.append((entry as Dictionary).duplicate(true))
+		else:
+			kept_board.append(entry)
+	if kept_board.size() != board.size():
+		data["leaderboard"] = kept_board
+		board = kept_board
+	var archive_best := {
+		"best_score": int(archived.get("best_score", 0)),
+		"best_level": int(archived.get("best_level", 0)),
+		"best_lines": int(archived.get("best_lines", 0)),
+	}
+	for bucket in ["best_score", "best_level", "best_lines"]:
+		var table: Dictionary = stats.get(bucket, {})
+		if table.has("powerup"):
+			archive_best[bucket] = maxi(int(archive_best[bucket]), int(table.get("powerup", 0)))
+			table.erase("powerup")
+			stats[bucket] = table
+	if not archived_entries.is_empty() or int(archive_best["best_score"]) > 0 \
+			or int(archive_best["best_level"]) > 0 or int(archive_best["best_lines"]) > 0:
+		legacy["powerup"] = {
+			"archived_in": "1.4.0",
+			"leaderboard": archived_entries,
+			"best_score": int(archive_best["best_score"]),
+			"best_level": int(archive_best["best_level"]),
+			"best_lines": int(archive_best["best_lines"]),
+		}
+	if not legacy.is_empty():
+		data["legacy"] = legacy
 	if not data.get("player", {}).has("player_id"):
 		data["player"]["player_id"] = ""
 	# Leaderboard names are a roster of at most MAX_NAMES (newest first).
@@ -668,6 +718,17 @@ func leaderboard_for(mode: String) -> Array:
 				entry["sync"] = "local"
 			out.append(entry)
 	return out
+
+
+## Solo Power-Up records archived by the 1.4.0 migration (hidden from the
+## active boards). Returns a copy, or {} when there is nothing archived.
+func archived_powerup() -> Dictionary:
+	if typeof(data.get("legacy", null)) != TYPE_DICTIONARY:
+		return {}
+	var legacy: Dictionary = data["legacy"]
+	if typeof(legacy.get("powerup", null)) != TYPE_DICTIONARY:
+		return {}
+	return (legacy["powerup"] as Dictionary).duplicate(true)
 
 
 ## Wipes every local leaderboard entry and resets the per-mode personal bests

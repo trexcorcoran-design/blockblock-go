@@ -2687,6 +2687,7 @@ func _snapshot_updater() -> Dictionary:
 	return {
 		"state": Updater.state,
 		"error_text": Updater.error_text,
+		"error_detail": Updater.error_detail,
 		"install_note": Updater.install_note,
 		"latest_version": Updater.latest_version,
 		"release_notes": Updater.release_notes,
@@ -2699,6 +2700,7 @@ func _snapshot_updater() -> Dictionary:
 		"checksum_verified": Updater.checksum_verified,
 		"progress": Updater.progress,
 		"_test_zip": Updater._test_zip,
+		"_used_proxy": Updater._used_proxy,
 		"manual_requested": Updater.manual_requested,
 	}
 
@@ -2776,6 +2778,36 @@ func _test_updater() -> void:
 	await get_tree().create_timer(1.0).timeout
 	_check(Updater.state == Updater.State.ERROR and Updater.error_text.to_lower().contains("checksum"), "release without a checksum is not installed")
 
+	# Error classification: server-side failures keep their HTTP code, while
+	# transport failures get a plain-language explanation.
+	_check(Updater._http_status_problem(403).to_lower().contains("rate-limiting"), "HTTP 403 explains the GitHub rate limit")
+	_check(Updater._http_status_problem(429).to_lower().contains("rate-limiting"), "HTTP 429 explains the GitHub rate limit")
+	_check(Updater._http_status_problem(404).to_lower().contains("no published release"), "HTTP 404 explains that no release exists")
+	_check(Updater._http_status_problem(503).contains("HTTP 503"), "other HTTP failures keep their status code")
+	var detected_proxy := Updater._detect_proxy()
+	_check(detected_proxy.is_empty() or (not str(detected_proxy.get("host", "")).is_empty() and int(detected_proxy.get("port", 0)) > 0),
+		"system proxy detection returns either nothing or a valid host and port")
+
+	# Web-feed fallback data fills the same fields as the REST API path.
+	Updater.latest_version = "1.2.3"
+	_check(not Updater._apply_release("", "notes", "https://example.invalid", []).is_empty(), "release without a tag is rejected")
+	_check(Updater.latest_version == "1.2.3", "rejected release does not overwrite the offered version")
+	var feed_xml := "<entry><id>tag:github.com,2008:Repository/1/v9.0.0</id>"
+	feed_xml += "<link rel=\"alternate\" href=\"https://github.com/o/r/releases/tag/v9.0.0\"/>"
+	feed_xml += "<content type=\"html\">&lt;p&gt;Shiny&lt;/p&gt;</content></entry>"
+	var feed_html := "<ul><li class=\"Box-row\"><a href=\"/o/r/releases/download/v9.0.0/blockblockgo-9.0.0-windows.zip\">zip</a>"
+	feed_html += "<span>sha256:" + "a".repeat(64) + "</span></li>"
+	feed_html += "<li class=\"Box-row\"><a href=\"/o/r/releases/download/v9.0.0/blockblockgo-9.0.0.apk\">apk</a>"
+	feed_html += "<span>sha256:" + "b".repeat(64) + "</span></li></ul>"
+	var parsed_feed := UpdateFeed.parse_atom(feed_xml)
+	_check(Updater._apply_release(str(parsed_feed.get("tag", "")), str(parsed_feed.get("notes", "")),
+		str(parsed_feed.get("url", "")), UpdateFeed.parse_expanded_assets(feed_html)).is_empty(),
+		"web fallback release data is accepted")
+	_check(Updater.latest_version == "9.0.0" and Updater.release_notes == "Shiny", "web fallback fills version and notes")
+	_check(Updater.asset_name == "blockblockgo-9.0.0-windows.zip", "web fallback chooses the platform package")
+	_check(Updater.asset_digest.begins_with("sha256:"), "web fallback carries the published checksum")
+	_check(Updater.asset_size == 0, "web fallback leaves the unknown package size at zero")
+
 	# Happy path outside the packaged Windows exe: verified, then READY for the
 	# player to open (the editor is never allowed to overwrite itself).
 	Updater._setup_test_update(good_zip)
@@ -2829,6 +2861,26 @@ func _test_updater() -> void:
 	await _frames(1)
 	_check(primary.text.begins_with("UPDATE NOW"), "available update offers one-press UPDATE NOW")
 	_check(not primary.disabled and not closer.disabled, "available update can be started or postponed")
+
+	# Fallback releases do not carry a package size; the dialog must still offer
+	# the one-press update without an awkward "(update)" suffix.
+	Updater.asset_size = 0
+	Updater.state_changed.emit()
+	await _frames(1)
+	_check(primary.text == "UPDATE NOW" and not primary.disabled, "fallback update with unknown size still offers one-press UPDATE NOW")
+
+	# A transport failure must explain itself instead of showing "HTTP 0".
+	Updater.state = Updater.State.ERROR
+	Updater.error_text = UpdateFeed.transport_summary(HTTPRequest.RESULT_CANT_CONNECT)
+	Updater.error_detail = "No connection could be made to GitHub.\nTechnical details: api.github.com: could not connect (result 2)"
+	Updater.state_changed.emit()
+	await _frames(1)
+	_check(menu.get("_update_title").text == "UPDATE FAILED", "network failure switches the dialog title to UPDATE FAILED")
+	var error_status: String = menu.get("_update_status").text
+	_check(error_status.contains("Couldn't connect to GitHub") and not error_status.contains("HTTP 0"), "network failure shows a plain-language reason instead of HTTP 0")
+	_check(error_status.contains("Technical details: api.github.com: could not connect (result 2)"), "dialog shows the transport diagnostic under the reason")
+	_check(menu.get("_update_note").text == Updater.error_text, "footer keeps the short error summary")
+	_check(primary.text == "TRY AGAIN" and not primary.disabled, "failed check offers TRY AGAIN")
 	menu.queue_free()
 	await _frames(2)
 

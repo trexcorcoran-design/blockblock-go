@@ -13,9 +13,13 @@ repository.
 
 The update checker reads
 `https://api.github.com/repos/trexcorcoran-design/blockblock-go/releases/latest`.
-The main menu's `CHECK FOR UPDATES` action works and one silent check runs at
-startup. Until the first release is published that check simply reports that
-no published release exists yet. If the repository is ever renamed, update
+If that host cannot be reached, is rate-limited or returns an HTTP error on
+desktop/Android, it falls back to github.com's public release feed
+(`releases.atom`) and asset page (`releases/expanded_assets/<tag>`) so update
+checks still work when only `api.github.com` is blocked. The main menu's
+`CHECK FOR UPDATES` action works and one silent check runs at startup. Until
+the first release is published that check simply reports that no published
+release exists yet. If the repository is ever renamed, update
 `GITHUB_OWNER`/`GITHUB_REPO` and rebuild so the binaries point at the new one.
 
 Game Jolt credentials (`scripts/net/gamejolt_config.gd`) are not needed: the
@@ -129,8 +133,8 @@ The script builds release exports, produces these assets with the exact names
 the in-game updater expects, and writes `SHA256SUMS.txt`:
 
 ```text
-blockblockgo-1.4.1-windows.zip
-blockblockgo-1.4.1-android.apk
+blockblockgo-1.4.2-windows.zip
+blockblockgo-1.4.2-android.apk
 SHA256SUMS.txt
 ```
 
@@ -153,21 +157,21 @@ With GitHub CLI signed in (`gh auth login`):
 
 ```powershell
 git push -u origin main
-git push origin v1.4.1
-gh release create v1.4.1 build\release\* --title "blockblockgo v1.4.1" --notes-file RELEASE_NOTES.md
+git push origin v1.4.2
+gh release create v1.4.2 build\release\* --title "blockblockgo v1.4.2" --notes-file RELEASE_NOTES.md
 ```
 
 Without GitHub CLI, push from a terminal or GitHub Desktop, then use the
 website:
 
-1. Push the `main` branch and the `v1.4.1` tag.
+1. Push the `main` branch and the `v1.4.2` tag.
 2. Open <https://github.com/trexcorcoran-design/blockblock-go/releases/new>.
-3. Pick the existing `v1.4.1` tag, set the title to `blockblockgo v1.4.1` and
+3. Pick the existing `v1.4.2` tag, set the title to `blockblockgo v1.4.2` and
    paste `RELEASE_NOTES.md` into the description.
-4. Attach `blockblockgo-1.4.1-windows.zip`, `blockblockgo-1.4.1-android.apk` and
+4. Attach `blockblockgo-1.4.2-windows.zip`, `blockblockgo-1.4.2-android.apk` and
    `SHA256SUMS.txt` from `build\release\`, then click **Publish release**.
 
-- Use a plain semantic version tag (`v1.4.1`), following the versioning rule
+- Use a plain semantic version tag (`v1.4.2`), following the versioning rule
   above.
 - Do not mark the release as a pre-release if it should be offered as an
   update; the checker reads `/releases/latest`.
@@ -242,7 +246,7 @@ git checkout --orphan gh-pages
 git rm -rf .
 Copy-Item ..\tetris--champions-edition\build\web\* . -Recurse -Force
 git add -A
-git commit -m "blockblockgo web v1.4.1"
+git commit -m "blockblockgo web v1.4.2"
 git push origin gh-pages
 Pop-Location
 git worktree remove $pages --force
@@ -297,6 +301,13 @@ installs the new version and reopens by itself.
 - Startup: one silent metadata request; offline or rate-limited starts are not
   interrupted. Stale downloads and folders in `user://updates/` are cleared
   (the helper log `apply_update.log` is kept for diagnosis).
+- Connectivity: after a direct attempt fails at the network level, the checker
+  retries once through a proxy taken from `HTTPS_PROXY`/`HTTP_PROXY` (and the
+  Windows per-user Internet Settings proxy), because browsers use the system
+  proxy but Godot's `HTTPRequest` does not by default. Transport failures are
+  reported in plain language (DNS, firewall/proxy, timeout, TLS/clock or
+  antivirus HTTPS scanning) with the Godot result code shown as technical
+  detail in the update dialog instead of a bare "HTTP 0".
 - Available update: shows installed and latest version, release notes, package
   size and a reminder that scores, names and settings are kept. Nothing is
   downloaded until the player presses **UPDATE NOW**.
@@ -330,7 +341,9 @@ installs the new version and reopens by itself.
   editor) nothing is replaced: the verified package is saved and the dialog
   offers to show the folder.
 - Saves, names and settings live outside `user://updates/` and are never
-  touched. Failures show the HTTP/error reason and a retry action.
+  touched. Failures show a plain-language reason, technical details in the
+  dialog and a retry action; HTTP errors keep their status code (for example
+  `HTTP 503`) or the rate-limit/not-found explanation.
 
 `version/code` must increase every release and the APK must be signed with the
 same key, otherwise Android refuses to install the update over the old app or
@@ -342,11 +355,11 @@ The packaged exe accepts two local test arguments after `--`:
 
 ```powershell
 # Offer a local zip as the "available update" (the dialog still waits for UPDATE NOW)
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.1-windows.zip
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.2-windows.zip
 
 # Also press UPDATE NOW automatically, then watch the game close, replace
 # itself with the zip's exe and reopen.
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.1-windows.zip --update-test-auto
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.2-windows.zip --update-test-auto
 ```
 
 Use a copy of the exe in a scratch folder for this, never the copy you care

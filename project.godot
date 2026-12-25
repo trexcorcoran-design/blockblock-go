@@ -12,7 +12,7 @@ config_version=5
 
 config/name="blockblockgo"
 config/description="An independently developed falling-block game with Classic, Champions and Impossible solo modes, plus 2-8 player Pass & Play, Power-Up, Tournament and LAN multiplayer."
-config/version="1.4.1"
+config/version="1.4.2"
 run/main_scene="res://scenes/main_menu.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
 config/icon="res://icon.svg"

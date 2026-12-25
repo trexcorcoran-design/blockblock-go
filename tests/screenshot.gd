@@ -248,12 +248,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.4.1"
+	Updater.latest_version = "1.4.2"
 	Updater.release_notes = "• Impossible Edition hotfix: a garbage rise no longer ends the run while the stack is still low\n• Spawn collisions and Top-Out Shield blocked-spawn rescues now use the correct piece position\n• Everything from v1.4.0 is included"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.4.1-windows.zip"
+	Updater.asset_name = "blockblockgo-1.4.2-windows.zip"
 	Updater.asset_size = 44758588
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.4.1-windows.zip"
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.4.2-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame

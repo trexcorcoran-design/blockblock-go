@@ -260,6 +260,8 @@ func _refresh_update() -> void:
 				else ("Saved to %s" % Updater.download_path)
 		Updater.State.ERROR:
 			_update_status.text = Updater.error_text
+			if not Updater.error_detail.is_empty():
+				_update_status.text += "\n" + Updater.error_detail
 		Updater.State.NOT_CONFIGURED:
 			_update_status.text = "Publishing identifiers have not been filled in yet. This build makes no update requests."
 		Updater.State.UP_TO_DATE:
@@ -286,7 +288,12 @@ func _refresh_update() -> void:
 				_update_primary.disabled = false
 			else:
 				var has_asset := not Updater.asset_url.is_empty()
-				_update_primary.text = ("UPDATE NOW (%s)" % _size_text(Updater.asset_size)) if has_asset else "NO PACKAGE FOR THIS PLATFORM"
+				if not has_asset:
+					_update_primary.text = "NO PACKAGE FOR THIS PLATFORM"
+				elif Updater.asset_size > 0:
+					_update_primary.text = "UPDATE NOW (%s)" % _size_text(Updater.asset_size)
+				else:
+					_update_primary.text = "UPDATE NOW"
 				_update_primary.disabled = not has_asset
 		Updater.State.DOWNLOADING:
 			_update_primary.text = "UPDATING… %d%%" % int(round(Updater.progress * 100.0))

@@ -48,9 +48,14 @@ const RESTART_DELAY := 0.9
 ## Generous download timeout: the package is around 45 MB and home connections
 ## can be slow.
 const DOWNLOAD_TIMEOUT := 600.0
+## Update metadata is tiny. Keep each attempt short so falling back to a second
+## host or a detected system proxy does not leave the player waiting long.
+const CHECK_TIMEOUT := 12.0
 
 var state: State = State.IDLE
 var error_text := ""
+## Extra diagnostic text shown under the error inside the update dialog.
+var error_detail := ""
 var install_note := ""
 var latest_version := ""
 var release_notes := ""
@@ -66,13 +71,17 @@ var manual_requested := false
 
 var _http: HTTPRequest
 var _download: HTTPRequest
+## Proxy profile that last worked for a metadata request ({} means direct).
+## Downloads start with the same route and retry through a detected proxy if
+## the direct connection fails.
+var _used_proxy: Dictionary = {}
 ## Self-test only: local zip offered as an update (see _ready()).
 var _test_zip := ""
 
 
 func _ready() -> void:
 	_http = HTTPRequest.new()
-	_http.timeout = 15.0
+	_http.timeout = CHECK_TIMEOUT
 	add_child(_http)
 	_download = HTTPRequest.new()
 	_download.timeout = DOWNLOAD_TIMEOUT
@@ -120,10 +129,17 @@ func can_self_install() -> bool:
 
 ## Queries the latest published GitHub release. `manual` marks the request as
 ## player-initiated so the UI can show failures instead of swallowing them.
+##
+## First tries the REST API directly. If that fails at the network level or
+## returns an HTTP error (blocked API host, rate limit, outage), falls back to
+## github.com's public release feed. If a system proxy was detected, every step
+## is retried once through it, because Godot does not pick up the Windows
+## proxy automatically while browsers do.
 func check(manual := false) -> void:
 	if not configured():
 		state = State.NOT_CONFIGURED
 		error_text = "No update repository is configured in this build."
+		error_detail = ""
 		state_changed.emit()
 		return
 	if state == State.CHECKING or state == State.DOWNLOADING or state == State.INSTALLING:
@@ -132,45 +148,182 @@ func check(manual := false) -> void:
 	manual_requested = manual
 	state = State.CHECKING
 	error_text = ""
+	error_detail = ""
 	install_note = ""
+	latest_version = ""
+	release_notes = ""
+	release_url = ""
+	asset_name = ""
+	asset_url = ""
+	asset_size = 0
+	asset_digest = ""
+	download_path = ""
+	checksum_verified = false
+	progress = 0.0
 	state_changed.emit()
+	await _run_check()
 
-	var url := API_URL % [Branding.GITHUB_OWNER, Branding.GITHUB_REPO]
-	var err := _http.request(url, PackedStringArray([
+
+func _run_check() -> void:
+	var owner := Branding.GITHUB_OWNER
+	var repo := Branding.GITHUB_REPO
+	var api_url := API_URL % [owner, repo]
+	var api_headers := PackedStringArray([
 		"Accept: application/vnd.github+json",
 		"User-Agent: " + USER_AGENT,
-	]), HTTPClient.METHOD_GET)
+	])
+	var proxy := _detect_proxy()
+	var profiles: Array = [{}]
+	if not proxy.is_empty():
+		profiles.append(proxy)
+
+	var outcomes: Array = []
+	for profile in profiles:
+		_apply_proxy(profile as Dictionary)
+		var outcome := await _attempt_update_check(owner, repo, api_url, api_headers, profile as Dictionary)
+		if bool(outcome.get("ok", false)):
+			_used_proxy = (profile as Dictionary).duplicate()
+			_emit_result()
+			return
+		outcomes.append(outcome)
+
+	var detail := _build_error_detail(outcomes)
+	var failure_message := ""
+	for outcome in outcomes:
+		var problem := str(outcome.get("api_problem", ""))
+		if not problem.is_empty():
+			failure_message = problem
+			break
+	if failure_message.is_empty():
+		var result := _first_transport_result(outcomes)
+		_fail(UpdateFeed.transport_summary(result), UpdateFeed.transport_explanation(result), detail)
+		return
+	_fail(failure_message, "", detail)
+
+
+## Tries the REST API and, when it fails, the public github.com release feed
+## through the proxy profile currently applied to the HTTPRequest nodes.
+func _attempt_update_check(owner: String, repo: String, api_url: String,
+		api_headers: PackedStringArray, profile: Dictionary) -> Dictionary:
+	var outcome := {
+		"ok": false,
+		"proxy": profile,
+		"api_transport": false,
+		"api_result": -1,
+		"api_code": 0,
+		"api_problem": "",
+		"feed_result": -1,
+		"feed_code": 0,
+		"feed_problem": "",
+	}
+	var api := await _request(api_url, api_headers)
+	outcome["api_result"] = int(api.get("result", -1))
+	outcome["api_code"] = int(api.get("code", 0))
+	if int(api.get("start_error", OK)) != OK:
+		outcome["api_problem"] = "Could not start the update check (%s)." % error_string(int(api["start_error"]))
+		return outcome
+	if int(api.get("result", -1)) != HTTPRequest.RESULT_SUCCESS or int(api.get("code", 0)) == 0:
+		outcome["api_transport"] = true
+	else:
+		var api_problem := _apply_api_body(api)
+		if api_problem.is_empty():
+			outcome["ok"] = true
+			return outcome
+		outcome["api_problem"] = api_problem
+
+	if OS.has_feature("web"):
+		# Browser builds cannot read github.com's HTML pages cross-origin.
+		return outcome
+
+	var feed := await _request(UpdateFeed.atom_url(owner, repo), PackedStringArray([
+		"Accept: application/atom+xml, application/xml;q=0.9, */*;q=0.5",
+		"User-Agent: " + USER_AGENT,
+	]))
+	outcome["feed_result"] = int(feed.get("result", -1))
+	outcome["feed_code"] = int(feed.get("code", 0))
+	if int(feed.get("start_error", OK)) != OK:
+		outcome["feed_problem"] = "could not start the request"
+		return outcome
+	if int(feed.get("result", -1)) != HTTPRequest.RESULT_SUCCESS or int(feed.get("code", 0)) != 200:
+		return outcome
+
+	var latest := UpdateFeed.parse_atom((feed["body"] as PackedByteArray).get_string_from_utf8())
+	if latest.is_empty():
+		outcome["feed_problem"] = "unreadable release feed"
+		return outcome
+	var tag := str(latest.get("tag", ""))
+	var notes := str(latest.get("notes", ""))
+	var url := str(latest.get("url", ""))
+	if url.is_empty():
+		url = UpdateFeed.tag_url(owner, repo, tag)
+
+	var assets: Array = []
+	var expanded := await _request(UpdateFeed.expanded_assets_url(owner, repo, tag), PackedStringArray([
+		"Accept: text/html",
+		"User-Agent: " + USER_AGENT,
+	]))
+	if int(expanded.get("start_error", OK)) == OK \
+			and int(expanded.get("result", -1)) == HTTPRequest.RESULT_SUCCESS \
+			and int(expanded.get("code", 0)) == 200:
+		assets = UpdateFeed.parse_expanded_assets((expanded["body"] as PackedByteArray).get_string_from_utf8())
+
+	var web_problem := _apply_release(tag, notes, url, assets)
+	if web_problem.is_empty():
+		outcome["ok"] = true
+	else:
+		outcome["feed_problem"] = web_problem
+	return outcome
+
+
+## Runs one GET with the metadata timeout. Never throws: start failures and
+## transport failures are reported in the returned dictionary.
+func _request(url: String, headers: PackedStringArray) -> Dictionary:
+	_http.timeout = CHECK_TIMEOUT
+	var err := _http.request(url, headers, HTTPClient.METHOD_GET)
 	if err != OK:
-		_fail("Could not start the update check (%s)." % error_string(err))
-		return
+		return {"start_error": err, "result": -1, "code": 0, "body": PackedByteArray()}
+	var completed: Array = await _http.request_completed
+	return {
+		"start_error": OK,
+		"result": int(completed[0]),
+		"code": int(completed[1]),
+		"body": completed[3] as PackedByteArray,
+	}
 
-	var result: Array = await _http.request_completed
-	var response_code := int(result[1])
-	var body: PackedByteArray = result[3]
 
+func _http_status_problem(response_code: int) -> String:
+	if response_code == 403 or response_code == 429:
+		return "GitHub is rate-limiting update checks right now. Try again later."
+	if response_code == 404:
+		return "No published release was found for this game yet."
+	return "Update check failed (HTTP %d)." % response_code
+
+
+## Applies a REST API response. Returns "" when the release was accepted, or a
+## player-facing problem description so the caller can try the web fallback.
+func _apply_api_body(api: Dictionary) -> String:
+	var response_code := int(api.get("code", 0))
 	if response_code != 200:
-		if response_code == 403 or response_code == 429:
-			_fail("GitHub is rate-limiting update checks right now. Try again later.")
-		elif response_code == 404:
-			_fail("No published release was found for this game yet.")
-		else:
-			_fail("Update check failed (HTTP %d)." % response_code)
-		return
-
-	var parsed = JSON.parse_string(body.get_string_from_utf8())
+		return _http_status_problem(response_code)
+	var parsed = JSON.parse_string((api["body"] as PackedByteArray).get_string_from_utf8())
 	if typeof(parsed) != TYPE_DICTIONARY:
-		_fail("The release feed returned an unreadable response.")
-		return
+		return "The release feed returned an unreadable response."
+	return _apply_release(
+		str(parsed.get("tag_name", "")),
+		str(parsed.get("body", "")),
+		str(parsed.get("html_url", "")),
+		parsed.get("assets", []) as Array)
 
-	var tag := str(parsed.get("tag_name", ""))
-	var version := tag.trim_prefix("v").trim_prefix("V")
+
+## Stores the offered release. Returns "" on success, or an error when the
+## release has no usable version tag.
+func _apply_release(tag: String, notes: String, url: String, assets: Array) -> String:
+	var version := tag.strip_edges().trim_prefix("v").trim_prefix("V")
 	if version.is_empty():
-		_fail("The latest release has no version tag.")
-		return
-
+		return "The latest release has no version tag."
 	latest_version = version
-	release_notes = str(parsed.get("body", "")).strip_edges()
-	release_url = str(parsed.get("html_url", ""))
+	release_notes = notes.strip_edges()
+	release_url = url.strip_edges()
 	if release_url.is_empty():
 		release_url = Branding.releases_url()
 
@@ -181,8 +334,7 @@ func check(manual := false) -> void:
 		asset_size = 0
 		asset_digest = ""
 	else:
-		var picked := VersionUtil.pick_asset(
-			parsed.get("assets", []) as Array, OS.has_feature("android"))
+		var picked := VersionUtil.pick_asset(assets, OS.has_feature("android"))
 		asset_name = str(picked.get("name", ""))
 		asset_url = str(picked.get("browser_download_url", ""))
 		asset_size = int(picked.get("size", 0))
@@ -190,12 +342,120 @@ func check(manual := false) -> void:
 	download_path = ""
 	checksum_verified = false
 	progress = 0.0
+	return ""
 
-	if not VersionUtil.is_newer(version, Branding.VERSION):
+
+func _emit_result() -> void:
+	if not VersionUtil.is_newer(latest_version, Branding.VERSION):
 		state = State.UP_TO_DATE
 	else:
 		state = State.AVAILABLE
 	state_changed.emit()
+
+
+func _first_transport_result(outcomes: Array) -> int:
+	for outcome in outcomes:
+		if bool(outcome.get("api_transport", false)):
+			var result := int(outcome.get("api_result", -1))
+			if result >= 0 and result != HTTPRequest.RESULT_SUCCESS:
+				return result
+			return HTTPRequest.RESULT_SUCCESS
+	for outcome in outcomes:
+		var feed_result := int(outcome.get("feed_result", -1))
+		if feed_result > 0 and feed_result != HTTPRequest.RESULT_SUCCESS:
+			return feed_result
+	return HTTPRequest.RESULT_SUCCESS
+
+
+## Builds the technical detail line shown in the dialog for failed checks.
+func _build_error_detail(outcomes: Array) -> String:
+	var parts := PackedStringArray()
+	for outcome in outcomes:
+		var proxy: Dictionary = outcome.get("proxy", {})
+		var prefix := ""
+		if not proxy.is_empty():
+			prefix = "via proxy %s:%d - " % [str(proxy.get("host", "")), int(proxy.get("port", 0))]
+		var text := ""
+		if bool(outcome.get("api_transport", false)):
+			var result := int(outcome.get("api_result", 0))
+			text = "api.github.com: %s (result %d)" % [UpdateFeed.transport_label(result), result]
+		elif not str(outcome.get("api_problem", "")).is_empty():
+			text = "api.github.com: " + _short_api_problem(outcome)
+		var feed_problem := str(outcome.get("feed_problem", ""))
+		var feed_code := int(outcome.get("feed_code", 0))
+		var feed_result := int(outcome.get("feed_result", -1))
+		if not feed_problem.is_empty():
+			if not text.is_empty():
+				text += "; "
+			text += "github.com: %s" % feed_problem
+		elif feed_code > 0 and feed_code != 200:
+			if not text.is_empty():
+				text += "; "
+			text += "github.com: HTTP %d" % feed_code
+		elif feed_result > 0 and feed_result != HTTPRequest.RESULT_SUCCESS:
+			if not text.is_empty():
+				text += "; "
+			text += "github.com: %s (result %d)" % [UpdateFeed.transport_label(feed_result), feed_result]
+		if not text.is_empty():
+			parts.append(prefix + text)
+	if parts.is_empty():
+		return ""
+	return "Technical details: " + " | ".join(parts)
+
+
+func _short_api_problem(outcome: Dictionary) -> String:
+	var code := int(outcome.get("api_code", 0))
+	if code > 0:
+		return ("unexpected response" if code == 200 else "HTTP %d" % code)
+	return str(outcome.get("api_problem", "request failed"))
+
+
+## Applies a proxy profile to both HTTPRequest nodes. An empty profile clears
+## any proxy previously set so the next request goes direct.
+func _apply_proxy(profile: Dictionary) -> void:
+	if OS.has_feature("web"):
+		# Browsers route requests themselves; Godot's web HTTPRequest has no proxy setting.
+		return
+	var host := str(profile.get("host", ""))
+	var port := int(profile.get("port", 0))
+	for http in [_http, _download]:
+		if http == null:
+			continue
+		if host.is_empty() or port <= 0:
+			http.set_http_proxy("", 0)
+			http.set_https_proxy("", 0)
+		else:
+			http.set_http_proxy(host, port)
+			http.set_https_proxy(host, port)
+
+
+## Detects a desktop proxy: standard password-free proxy environment variables
+## first (also handy for tests), then the Windows per-user WinINET setting that
+## browsers and other apps honour. Returns {} when there is none.
+static func _detect_proxy() -> Dictionary:
+	if OS.has_feature("web"):
+		return {}
+	for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"]:
+		var env_proxy := UpdateFeed.parse_proxy(OS.get_environment(key), "https")
+		if not env_proxy.is_empty():
+			return env_proxy
+	if OS.has_feature("windows"):
+		var output: Array = []
+		var code := OS.execute(_reg_path(), [
+			"query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+		], output, true)
+		if code == 0 and not output.is_empty():
+			return UpdateFeed.parse_windows_proxy_output(str(output[0]), "https")
+	return {}
+
+
+static func _reg_path() -> String:
+	var root := OS.get_environment("SystemRoot")
+	if root.is_empty():
+		root = OS.get_environment("WINDIR")
+	if root.is_empty():
+		return "reg.exe"
+	return root.path_join("System32").path_join("reg.exe")
 
 
 ## Downloads the selected release asset into user://updates, verifies the
@@ -227,6 +487,7 @@ func download() -> void:
 	state = State.DOWNLOADING
 	progress = 0.0
 	error_text = ""
+	error_detail = ""
 	install_note = ""
 	state_changed.emit()
 
@@ -240,21 +501,61 @@ func download() -> void:
 		_after_download()
 		return
 
-	_download.download_file = ProjectSettings.globalize_path(download_path)
-	var err := _download.request(asset_url, PackedStringArray([
-		"User-Agent: " + USER_AGENT,
-	]), HTTPClient.METHOD_GET)
-	if err != OK:
-		_fail("Could not start the download (%s)." % error_string(err))
-		return
+	# Download through the same route that worked for the update check. A
+	# direct download that fails at the network level gets one retry through a
+	# detected system proxy.
+	var profiles: Array = [_used_proxy.duplicate()]
+	if _used_proxy.is_empty():
+		var proxy := _detect_proxy()
+		if not proxy.is_empty():
+			profiles.append(proxy)
+	var last_result := HTTPRequest.RESULT_SUCCESS
+	var last_code := 0
+	for profile in profiles:
+		_apply_proxy(profile as Dictionary)
+		_delete_download_file()
+		_download.download_file = ProjectSettings.globalize_path(download_path)
+		var err := _download.request(asset_url, PackedStringArray([
+			"User-Agent: " + USER_AGENT,
+		]), HTTPClient.METHOD_GET)
+		if err != OK:
+			_download.download_file = ""
+			_fail("Could not start the download (%s)." % error_string(err))
+			return
+		var result: Array = await _download.request_completed
+		_download.download_file = ""
+		last_result = int(result[0])
+		last_code = int(result[1])
+		if last_result == HTTPRequest.RESULT_SUCCESS and last_code == 200:
+			_used_proxy = (profile as Dictionary).duplicate()
+			_after_download()
+			return
+		if last_result == HTTPRequest.RESULT_SUCCESS and last_code != 0:
+			# The server answered with an HTTP error; a proxy cannot fix that.
+			_delete_download_file()
+			_fail("Download failed (HTTP %d)." % last_code)
+			return
+		# Transport failure: try the next route (a detected system proxy).
 
-	var result: Array = await _download.request_completed
-	_download.download_file = ""
-	var response_code := int(result[1])
-	if response_code != 200:
-		_fail("Download failed (HTTP %d)." % response_code)
-		return
-	_after_download()
+	_delete_download_file()
+	var last_profile: Dictionary = profiles[profiles.size() - 1]
+	var detail := ""
+	if not last_profile.is_empty():
+		detail = "Technical details: via proxy %s:%d - %s (result %d)" % [
+			str(last_profile.get("host", "")), int(last_profile.get("port", 0)),
+			UpdateFeed.transport_label(last_result), last_result]
+	else:
+		detail = "Technical details: %s (result %d)" % [
+			UpdateFeed.transport_label(last_result), last_result]
+	if last_result != HTTPRequest.RESULT_SUCCESS or last_code == 0:
+		_fail(UpdateFeed.transport_summary(last_result), UpdateFeed.transport_explanation(last_result), detail)
+	else:
+		_fail("Download failed (HTTP %d)." % last_code, "", detail)
+
+
+func _delete_download_file() -> void:
+	if not download_path.is_empty() and FileAccess.file_exists(download_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(download_path))
 
 
 ## Runs once the bytes are on disk: verify the checksum, then install with no
@@ -591,8 +892,13 @@ func _process(_delta: float) -> void:
 			state_changed.emit()
 
 
-func _fail(message: String) -> void:
+func _fail(message: String, detail := "", diagnostic := "") -> void:
 	error_text = message
+	error_detail = detail
+	if not diagnostic.is_empty():
+		if not error_detail.is_empty():
+			error_detail += "\n"
+		error_detail += diagnostic
 	state = State.ERROR
 	state_changed.emit()
 
@@ -619,6 +925,7 @@ func _setup_test_update(zip_path: String, auto_confirm := false) -> void:
 	download_path = ""
 	checksum_verified = false
 	progress = 0.0
+	error_detail = ""
 	state = State.AVAILABLE
 	state_changed.emit.call_deferred()
 	if auto_confirm:

@@ -23,6 +23,7 @@ func _initialize() -> void:
 	_test_score_validation()
 	_test_ruleset()
 	_test_versions()
+	_test_update_feed()
 	_test_branding_modes_and_migration()
 	_test_powerups()
 	_test_match_rules()
@@ -253,6 +254,101 @@ func _test_versions() -> void:
 	_check(VersionUtil.pick_asset([], false).is_empty(), "no assets yields an empty pick")
 
 
+func _test_update_feed() -> void:
+	print("\n[update feed fallback]")
+	_check(UpdateFeed.atom_url("o", "r") == "https://github.com/o/r/releases.atom", "atom feed URL points at github.com")
+	_check(UpdateFeed.expanded_assets_url("o", "r", "v1.2.3").ends_with("/releases/expanded_assets/v1.2.3"), "expanded assets URL includes the tag")
+	_check(UpdateFeed.tag_url("o", "r", "v1.2.3").ends_with("/releases/tag/v1.2.3"), "tag page URL includes the tag")
+
+	var atom := "<feed><entry><id>tag:github.com,2008:Repository/1/v1.4.1</id>"
+	atom += "<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/o/r/releases/tag/v1.4.1\"/>"
+	atom += "<title>blockblockgo v1.4.1</title>"
+	atom += "<content type=\"html\">&lt;h1&gt;blockblockgo v1.4.1&lt;/h1&gt;"
+	atom += "&lt;p&gt;Hotfix &amp; polish&lt;/p&gt;&lt;ul&gt;"
+	atom += "&lt;li&gt;&lt;strong&gt;Fixed&lt;/strong&gt; the bug&lt;br&gt;and kept it fixed&lt;/li&gt;"
+	atom += "&lt;li&gt;Second item&#39;s note&lt;/li&gt;&lt;/ul&gt;</content></entry>"
+	atom += "<entry><id>tag:github.com,2008:Repository/1/v1.4.0</id></entry></feed>"
+	var latest := UpdateFeed.parse_atom(atom)
+	_check(str(latest.get("tag", "")) == "v1.4.1", "atom parser reads the newest release tag")
+	_check(str(latest.get("version", "")) == "1.4.1", "atom parser strips the leading v from the version")
+	_check(str(latest.get("url", "")) == "https://github.com/o/r/releases/tag/v1.4.1", "atom parser reads the release page link")
+	var notes := str(latest.get("notes", ""))
+	_check(notes.contains("Hotfix & polish"), "atom notes decode HTML entities")
+	_check(notes.contains("- Fixed the bug"), "atom notes turn list items into plain lines")
+	_check(notes.contains("Second item's note"), "atom notes decode apostrophe entities")
+	_check(not notes.contains("<") and not notes.contains("&lt;"), "atom notes contain no HTML markup")
+
+	var id_only := "<entry><id>tag:github.com,2008:Repository/1/v2.0</id><content type=\"html\">&lt;p&gt;Notes&lt;/p&gt;</content></entry>"
+	var from_id := UpdateFeed.parse_atom(id_only)
+	_check(str(from_id.get("tag", "")) == "v2.0", "atom parser falls back to the entry id for the tag")
+	_check(str(from_id.get("version", "")) == "2.0", "atom parser derives the version from the entry id")
+	_check(str(from_id.get("notes", "")) == "Notes", "atom parser keeps plain release notes from the entry")
+	_check(UpdateFeed.parse_atom("").is_empty() and UpdateFeed.parse_atom("<feed></feed>").is_empty(), "atom parser rejects feeds without entries")
+
+	_check(UpdateFeed.html_to_text("<p>One</p><p>Two<br>Three</p><ul><li>A</li><li>B</li></ul>") == "One\nTwo\nThree\n- A\n- B", "HTML notes become readable plain text")
+
+	var expanded := "<ul>"
+	expanded += "<li class=\"Box-row\"><a href=\"/o/r/releases/download/v1.4.1/blockblockgo-1.4.1-android.apk\">apk</a>"
+	expanded += "<span>sha256:d03816bad2c085d6e6d29150aad577b3cc4398ef0e5d013814a9dc2d9d42801e</span></li>"
+	expanded += "<li class=\"Box-row\"><a href=\"/o/r/releases/download/v1.4.1/blockblockgo-1.4.1-windows.zip\">zip</a>"
+	expanded += "<span>sha256:3fc8c4c757cb73285577c907ff68c36a671e362786289ed69c654688820a860c</span></li>"
+	expanded += "<li class=\"Box-row\"><a href=\"/o/r/archive/refs/tags/v1.4.1.zip\">source</a></li></ul>"
+	var fallback_assets := UpdateFeed.parse_expanded_assets(expanded)
+	_check(fallback_assets.size() == 2, "asset page parser keeps only downloadable release assets")
+	var zip_pick := VersionUtil.pick_asset(fallback_assets, false)
+	_check(str(zip_pick.get("name", "")) == "blockblockgo-1.4.1-windows.zip", "parsed asset list offers the Windows zip")
+	_check(str(zip_pick.get("browser_download_url", "")) == "https://github.com/o/r/releases/download/v1.4.1/blockblockgo-1.4.1-windows.zip", "parsed asset URL points at the release download")
+	_check(VersionUtil.digest_matches(str(zip_pick.get("digest", "")), "3fc8c4c757cb73285577c907ff68c36a671e362786289ed69c654688820a860c"), "parsed asset digest matches the published SHA-256")
+	var apk_pick := VersionUtil.pick_asset(fallback_assets, true)
+	_check(str(apk_pick.get("name", "")) == "blockblockgo-1.4.1-android.apk", "parsed asset list offers the Android APK")
+	_check(UpdateFeed.parse_expanded_assets("").is_empty(), "asset page parser accepts an empty page")
+
+	var single := UpdateFeed.parse_proxy("127.0.0.1:7890")
+	_check(str(single.get("host", "")) == "127.0.0.1" and int(single.get("port", 0)) == 7890, "proxy parser reads host:port")
+	var with_scheme := UpdateFeed.parse_proxy("http://proxy.local:8080/")
+	_check(str(with_scheme.get("host", "")) == "proxy.local" and int(with_scheme.get("port", 0)) == 8080, "proxy parser strips the URL scheme and trailing slash")
+	var per_scheme := UpdateFeed.parse_proxy("http=a.local:1;https=b.local:2")
+	_check(str(per_scheme.get("host", "")) == "b.local" and int(per_scheme.get("port", 0)) == 2, "proxy parser picks the HTTPS entry from a per-scheme list")
+	var http_only := UpdateFeed.parse_proxy("http=a.local:1")
+	_check(str(http_only.get("host", "")) == "a.local" and int(http_only.get("port", 0)) == 1, "proxy parser reuses the HTTP entry when HTTPS is not listed")
+	var http_pick := UpdateFeed.parse_proxy("http=a.local:1;https=b.local:2", "http")
+	_check(str(http_pick.get("host", "")) == "a.local" and int(http_pick.get("port", 0)) == 1, "proxy parser honours the requested scheme")
+	var ipv6 := UpdateFeed.parse_proxy("[::1]:8888")
+	_check(str(ipv6.get("host", "")) == "::1" and int(ipv6.get("port", 0)) == 8888, "proxy parser reads bracketed IPv6 hosts")
+	var credentials := UpdateFeed.parse_proxy("user:pass@proxy.local:3128")
+	_check(str(credentials.get("host", "")) == "proxy.local" and int(credentials.get("port", 0)) == 3128, "proxy parser drops proxy credentials")
+	_check(UpdateFeed.parse_proxy("socks=127.0.0.1:1080").is_empty(), "SOCKS-only proxy values are ignored")
+	_check(UpdateFeed.parse_proxy("").is_empty() and UpdateFeed.parse_proxy("proxy.local:abc").is_empty(), "proxy parser rejects empty and malformed values")
+	_check(UpdateFeed.parse_proxy("proxy.local:70000").is_empty(), "proxy parser rejects out-of-range ports")
+
+	var reg_text := "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n"
+	reg_text += "    ProxyEnable    REG_DWORD    0x1\r\n"
+	reg_text += "    ProxyServer    REG_SZ    127.0.0.1:7890\r\n"
+	reg_text += "    ProxyOverride    REG_SZ    <local>\r\n"
+	var reg_proxy := UpdateFeed.parse_windows_proxy_output(reg_text)
+	_check(str(reg_proxy.get("host", "")) == "127.0.0.1" and int(reg_proxy.get("port", 0)) == 7890, "Windows registry proxy output is parsed")
+	var reg_off := "    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    127.0.0.1:7890\r\n"
+	_check(UpdateFeed.parse_windows_proxy_output(reg_off).is_empty(), "disabled Windows proxy is ignored")
+	var reg_scheme := "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=a.local:80;https=b.local:8443\r\n"
+	var reg_scheme_proxy := UpdateFeed.parse_windows_proxy_output(reg_scheme)
+	_check(str(reg_scheme_proxy.get("host", "")) == "b.local" and int(reg_scheme_proxy.get("port", 0)) == 8443, "per-scheme Windows proxy picks HTTPS")
+
+	_check(UpdateFeed.transport_label(HTTPRequest.RESULT_TIMEOUT) == "timed out", "timeout result has a clear label")
+	_check(UpdateFeed.transport_label(HTTPRequest.RESULT_CANT_RESOLVE) == "could not resolve host name", "DNS failure has a clear label")
+	_check(UpdateFeed.transport_summary(HTTPRequest.RESULT_TIMEOUT).to_lower().contains("too long"), "timeout summary tells the player GitHub was slow")
+	_check(UpdateFeed.transport_explanation(HTTPRequest.RESULT_TIMEOUT).to_lower().contains("firewall"), "timeout explanation lists proxy/firewall causes")
+	_check(UpdateFeed.transport_summary(HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR).to_lower().contains("secure"), "TLS failure summary mentions the secure connection")
+	_check(UpdateFeed.transport_explanation(HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR).to_lower().contains("date"), "TLS failure explanation mentions the clock")
+	_check(UpdateFeed.transport_summary(HTTPRequest.RESULT_CANT_RESOLVE).to_lower().contains("dns"), "DNS failure summary mentions DNS")
+	_check(UpdateFeed.transport_summary(HTTPRequest.RESULT_CANT_CONNECT).to_lower().contains("proxy"), "connection failure summary mentions proxy")
+	var summaries_ok := true
+	for code in [0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 99]:
+		var message := UpdateFeed.transport_summary(code)
+		if message.is_empty() or message.contains("HTTP 0") or not message.contains("GitHub"):
+			summaries_ok = false
+	_check(summaries_ok, "transport summaries never fall back to an HTTP 0 message")
+
+
 func _test_ruleset() -> void:
 	print("\n[ruleset]")
 	_check(Ruleset.REFERENCE.to_lower().contains("classic"), "reference names the Classic rule set")
@@ -269,7 +365,7 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.4.1" and Branding.VERSION_TAG == "v1.4.1", "version is 1.4.1")
+	_check(Branding.VERSION == "1.4.2" and Branding.VERSION_TAG == "v1.4.2", "version is 1.4.2")
 	_check(Branding.WEB_URL == "https://trexcorcoran-design.github.io/blockblock-go/",
 		"web version URL points at the GitHub Pages site")
 	_check(Branding.MODES == ["champions", "classic", "impossible"],

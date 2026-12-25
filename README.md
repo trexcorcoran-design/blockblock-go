@@ -387,9 +387,12 @@ updates are APKs). The repository, release steps and the offline Windows
 self-update test hooks are documented in [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 The update source is `trexcorcoran-design/blockblock-go` on GitHub
-(`GITHUB_OWNER`/`GITHUB_REPO` in `branding.gd`). Until the first release is
-published the checker simply reports that no release exists yet; offline
-starts are not interrupted.
+(`GITHUB_OWNER`/`GITHUB_REPO` in `branding.gd`). The checker tries GitHub's
+release API first, falls back to github.com's public release feed and asset page
+if the API is unreachable or rate-limited, and retries through a detected system
+proxy/VPN when a direct connection fails. Until the first release is published
+the checker simply reports that no release exists yet; offline starts are not
+interrupted and network failures are explained in plain language.
 
 ## Provenance and licensing
 

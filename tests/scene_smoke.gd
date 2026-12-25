@@ -579,6 +579,67 @@ func _test_impossible_game() -> void:
 	_check(bottom_filled >= 8, "garbage timer raises a row during play")
 	_check(game._garbage_timer > 0.0, "garbage timer does not stay expired")
 
+	# Regression: a garbage rise with a low stack must never end the run.
+	# The active piece was checked against Board.can_place() with world-space
+	# blocks (piece_pos added a second time), so it got shoved above the
+	# ceiling and the run ended while the stack was nowhere near the top.
+	game.board.reset()
+	game.state = "playing"
+	game.piece_type = "I"
+	game.piece_rot = 2
+	game.piece_pos = Vector2i(6, 11)
+	for y in range(15, 19):
+		for x in range(game.board.width):
+			if x % 2 == 0:
+				game.board.cells[y][x] = 2
+	_check(game.board.can_place(game._local_blocks(game.piece_rot), game.piece_pos),
+		"impossible regression setup: piece fits above a low stack")
+	game._raise_garbage()
+	_check(game.state == "playing", "garbage rise keeps a low stack alive wherever the piece is")
+	_check(game.piece_pos == Vector2i(6, 11), "a clear piece is not moved by the garbage rise")
+	_check(game.board.cells[14][0] == 2 and game.board.cells[17][0] == 2,
+		"low stack shifts up one row on the garbage rise")
+	_check(game.board.can_place(game._local_blocks(game.piece_rot), game.piece_pos),
+		"the active piece stays placeable after the garbage rise")
+
+	# A grounded piece overlapping the new garbage row is lifted one row.
+	game.board.reset()
+	game.piece_type = "O"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 18)
+	game._raise_garbage()
+	_check(game.state == "playing", "garbage rise lifts a grounded piece instead of ending the run")
+	_check(game.piece_pos == Vector2i(4, 17), "the lifted piece moves up one row")
+	_check(game.board.can_place(game._local_blocks(game.piece_rot), game.piece_pos),
+		"the lifted piece is placeable in the shifted stack")
+
+	# A blocked spawn is a real top-out (the spawn check used world-space
+	# blocks too and could never see a blocked spawn).
+	game.board.reset()
+	game.piece_type = ""
+	game.board.cells[0][0] = 2
+	game._spawn_piece("O")
+	_check(game.state == "playing", "a block outside the spawn columns does not end the run")
+	game.board.reset()
+	game.board.cells[0][4] = 2
+	game._spawn_piece("O")
+	_check(game.state == "over", "a blocked spawn ends the Impossible run")
+	await _frames(2)
+	game.state = "playing"
+	game._clear_overlay()
+	game._overlay.visible = false
+	game._over_pending = false
+
+	# A garbage rise that reaches a block on the top row still ends the run.
+	game.board.reset()
+	game.piece_type = "O"
+	game.piece_rot = 0
+	game.piece_pos = Vector2i(4, 0)
+	game.board.cells[0][9] = 1
+	game._raise_garbage()
+	_check(game.state == "over", "garbage reaching the top row ends the run")
+	await _frames(2)
+
 	game.queue_free()
 	await _frames(2)
 
@@ -1447,6 +1508,26 @@ func _test_powerup_game() -> void:
 	_check(game.lines == 4, "shield clears the bottom rows when it absorbs a top-out")
 	_check(game.board.cells[19][0] == -1 and game.board.cells[16][0] == -1,
 		"shield removes the lowest occupied rows")
+	# SHIELD also rescues a blocked spawn: clearing the lowest rows makes room
+	# for the waiting piece, which keeps falling instead of being discarded.
+	game.board.reset()
+	game.lines = 0
+	game.level = 1
+	game.score = 0
+	game._power_shield_charges = 1
+	game._power_shield_tier = 1
+	game.piece_type = ""
+	game.state = "playing"
+	for y in range(game.board.height):
+		game.board.cells[y][4] = 2
+		game.board.cells[y][5] = 2
+	game._spawn_piece("O")
+	_check(game.state == "playing" and game.piece_type == "O" and game.piece_pos == Vector2i(4, -1),
+		"shield absorbs a blocked spawn and keeps the waiting piece")
+	_check(game._power_shield_charges == 0 and game.lines == 4,
+		"blocked-spawn rescue consumes the shield and clears the lowest rows")
+	_check(game.board.cells[0][4] == -1 and game.board.cells[4][4] == 2,
+		"blocked-spawn rescue shifts the tower down into spawn room")
 	# Without a charge the next top-out ends the bout as usual — and a
 	# multiplayer run never asks for a leaderboard name.
 	game._game_over()

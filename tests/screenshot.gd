@@ -248,12 +248,12 @@ func _ready() -> void:
 	get_tree().root.add_child(menu)
 	await get_tree().process_frame
 	Updater.state = Updater.State.AVAILABLE
-	Updater.latest_version = "1.4.0"
-	Updater.release_notes = "• New Tournament mode: 2–8 players, random 1v1 knockout bracket, winners advance until one champion remains — on Pass & Play and LAN\n• Multiplayer now supports up to 8 players\n• Power-Up is now a multiplayer-only mode: play it in Versus races or Tournaments on Pass & Play and LAN"
+	Updater.latest_version = "1.4.1"
+	Updater.release_notes = "• Impossible Edition hotfix: a garbage rise no longer ends the run while the stack is still low\n• Spawn collisions and Top-Out Shield blocked-spawn rescues now use the correct piece position\n• Everything from v1.4.0 is included"
 	Updater.release_url = "https://example.invalid/releases"
-	Updater.asset_name = "blockblockgo-1.4.0-windows.zip"
-	Updater.asset_size = 47120118
-	Updater.asset_url = "https://example.invalid/blockblockgo-1.4.0-windows.zip"
+	Updater.asset_name = "blockblockgo-1.4.1-windows.zip"
+	Updater.asset_size = 44758588
+	Updater.asset_url = "https://example.invalid/blockblockgo-1.4.1-windows.zip"
 	menu._open_update_dialog()
 	for _i in range(8):
 		await get_tree().process_frame

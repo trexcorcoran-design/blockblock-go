@@ -755,7 +755,7 @@ func _spawn_piece(type: String) -> void:
 	# fresh DAS delay) instead of continuing the previous piece's repeat timer.
 	_move_dir = 0
 	_move_timer = 0.0
-	if not board.can_place(_blocks(), piece_pos):
+	if not board.can_place(_local_blocks(piece_rot), piece_pos):
 		_game_over(true)
 
 
@@ -1219,8 +1219,11 @@ func _raise_garbage() -> void:
 		row[x] = -1 if x in holes else (randi() % 7)
 	board.cells[board.height - 1] = row
 
-	# Push the active piece clear of the new row.
-	while not board.can_place(_blocks(), piece_pos):
+	# Push the active piece clear of the new row. _local_blocks() is in
+	# piece-relative space, which is what Board.can_place() expects; passing
+	# the world-space _blocks() here would add piece_pos a second time and
+	# could end the run while the stack is still low.
+	while not board.can_place(_local_blocks(piece_rot), piece_pos):
 		piece_pos.y -= 1
 		if piece_pos.y < -4:
 			_game_over()
@@ -1468,7 +1471,7 @@ func _shield_rescue(from_spawn: bool) -> bool:
 	_gravity_timer = 0.0
 	_lock_timer = 0.0
 	_lock_resets = 0
-	if from_spawn and piece_type != "" and board.can_place(_blocks(), piece_pos):
+	if from_spawn and piece_type != "" and board.can_place(_local_blocks(piece_rot), piece_pos):
 		# The blocked piece now fits at the spawn point; keep it falling.
 		_check_milestones()
 		_update_view()

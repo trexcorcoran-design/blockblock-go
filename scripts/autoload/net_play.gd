@@ -16,9 +16,11 @@ extends Node
 ##    (MatchRules.build_bracket) with random seeding and first-round byes for
 ##    odd counts. Every round pairs players into 1v1 bouts that run at the same
 ##    time on each pair's devices; everyone else waits on the round overlay.
-##    The host resolves each bout when both players report (goal reached beats a
-##    top-out, then faster time, lines, score), advances winners, starts the
-##    next round and ends the tournament when one champion remains.
+##    Reaching the line goal wins a bout at once (the opponent is eliminated
+##    even if still playing); if both top out, more lines, then score, then
+##    faster time decides. The host advances winners, starts the next round and
+##    ends the tournament when one champion remains. Waiting and eliminated
+##    players can watch the live bout through small board snapshots.
 ##  * Hosts advertise the lobby over UDP broadcast so nearby devices can find
 ##    each other without typing an address (DISCOVERY_PORT).
 ##
@@ -35,6 +37,20 @@ const DISCOVERY_TIMEOUT_MS := 3500
 const MIN_PLAYERS := MatchRules.MIN_PLAYERS
 const MAX_PLAYERS := MatchRules.MAX_PLAYERS
 const PROGRESS_INTERVAL := 0.2
+## How often a live tournament player publishes a miniature board snapshot so
+## waiting and eliminated players can watch the match in progress.
+const SPECTATE_INTERVAL := 0.15
+const SPECTATE_CELLS := 200
+## ENet's stock peer timeout drops a silent peer after roughly 5–8 seconds
+## (32 retries with a 5 s floor, 30 s ceiling). Family Wi-Fi and a laptop
+## briefly stalling or sleeping need more room: keep a silent peer connected
+## for about 20–40 seconds, then still drop it in bounded time.
+const PEER_TIMEOUT_LIMIT := 64
+const PEER_TIMEOUT_MIN_MS := 20000
+const PEER_TIMEOUT_MAX_MS := 45000
+## How long a leaving host keeps the old socket open after sending its
+## "host left" notice, so clients process the notice before the disconnect.
+const HOST_NOTICE_GRACE := 0.5
 
 signal lobby_changed
 signal match_started
@@ -48,6 +64,8 @@ signal notice(text: String, bad: bool)
 ## pairings go live (not emitted for the opening round: that arrives with
 ## match_started).
 signal tour_round_started(round_index: int)
+## Emitted whenever a player's live board snapshot is stored or cleared.
+signal spectate_changed
 
 var session_active := false
 var is_host := false
@@ -74,6 +92,11 @@ var bracket: Dictionary = {}
 var bracket_order: Array[int] = []
 var tour_round := 0
 var champion_id := 0
+## Latest live board snapshot per peer id, used by the tournament spectator
+## view. Snapshots are tiny and replaced in place; `spectate_rev` lets views
+## notice a change without rebuilding the overlay.
+var spectate: Dictionary = {}
+var spectate_rev := 0
 
 var _peer: ENetMultiplayerPeer
 var _beacon: PacketPeerUDP
@@ -81,6 +104,8 @@ var _listener: PacketPeerUDP
 var _beacon_timer := 0.0
 var _pending_name := ""
 var _want_listen := false
+var _keep_awake := false
+var _retiring_peers: Array = []
 
 
 func _ready() -> void:
@@ -176,9 +201,12 @@ func _reset_match_state() -> void:
 	bracket_order = []
 	tour_round = 0
 	champion_id = 0
+	spectate = {}
+	spectate_rev += 1
 
 
 func _reset_session() -> void:
+	_set_keep_awake(false)
 	session_active = false
 	is_host = false
 	host_address = ""
@@ -188,6 +216,30 @@ func _reset_session() -> void:
 	_reset_match_state()
 
 
+## Keeps the display and system awake for the whole LAN session (lobby, match
+## and standings) so an idle host or player is never dropped because a laptop
+## or phone went to sleep. Headless test runs have no display to keep on.
+func _set_keep_awake(on: bool) -> void:
+	if _keep_awake == on:
+		return
+	_keep_awake = on
+	if not lan_available():
+		return
+	var server := DisplayServer.get_name()
+	if server == "headless" or server == "headless_display" or server == "web":
+		return
+	DisplayServer.screen_set_keep_on(on)
+
+
+## Settles how long a LAN peer may go silent before ENet drops it.
+func _tune_peer(id: int) -> void:
+	if _peer == null or (not is_host and id != 1):
+		return
+	var ep := _peer.get_peer(id)
+	if ep != null:
+		ep.set_timeout(PEER_TIMEOUT_LIMIT, PEER_TIMEOUT_MIN_MS, PEER_TIMEOUT_MAX_MS)
+
+
 # ------------------------------------------------------------------- lobby
 
 func host_game(pname: String, mode_id: String = "versus", tournament_mode := false) -> bool:
@@ -195,6 +247,7 @@ func host_game(pname: String, mode_id: String = "versus", tournament_mode := fal
 		notice.emit("LAN play is only available in the Windows and Android apps.", true)
 		return false
 	leave(true)
+	_close_retiring_peers()
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_server(PORT, MAX_PLAYERS - 1)
 	if err != OK:
@@ -204,6 +257,7 @@ func host_game(pname: String, mode_id: String = "versus", tournament_mode := fal
 	multiplayer.multiplayer_peer = peer
 	is_host = true
 	session_active = true
+	_set_keep_awake(true)
 	host_address = ""
 	match_mode = _clean_mode(mode_id)
 	goal = MatchRules.GOAL
@@ -229,6 +283,7 @@ func join_game(address: String, pname: String) -> bool:
 	if target.contains(":"):
 		target = target.get_slice(":", 0)
 	leave(true)
+	_close_retiring_peers()
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_client(target, PORT)
 	if err != OK:
@@ -238,6 +293,7 @@ func join_game(address: String, pname: String) -> bool:
 	multiplayer.multiplayer_peer = peer
 	is_host = false
 	session_active = true
+	_set_keep_awake(true)
 	host_address = target
 	_pending_name = MatchRules.clean_name(pname, "PLAYER")
 	players = {}
@@ -308,20 +364,91 @@ func return_to_lobby() -> void:
 
 func leave(silent: bool = false) -> void:
 	var had_session := session_active
+	var retire_host_peer := false
+	if had_session and is_host and _peer != null:
+		# Best effort: tell every client the host is closing the session so
+		# they see why, instead of a generic lost-connection message. The RPC
+		# flushes immediately; a lost packet falls back to that message.
+		rpc("_cli_host_closed", _host_closed_reason())
+		retire_host_peer = _host_peer_has_clients(_peer)
 	_stop_beacon()
+	# Mark the session over BEFORE detaching the peer: detaching can deliver a
+	# pending peer_disconnected in the same poll, and that must not be handled
+	# as a guest leaving a live lobby (the peer is gone by then).
+	_reset_session()
 	if _peer != null:
 		if multiplayer.multiplayer_peer == _peer:
 			multiplayer.multiplayer_peer = null
-		_peer.close()
+		if retire_host_peer:
+			# Hold the socket for a moment so the notice is handled before the
+			# disconnect packets arrive in the same poll.
+			_retire_peer(_peer)
+		else:
+			_peer.close()
 		_peer = null
-	_reset_session()
 	if had_session and not silent:
 		lobby_changed.emit()
+
+
+func _host_peer_has_clients(peer: ENetMultiplayerPeer) -> bool:
+	if peer == null:
+		return false
+	var host := peer.get_host()
+	if host == null:
+		return false
+	for raw in host.get_peers():
+		var ep := raw as ENetPacketPeer
+		if ep != null and ep.is_active():
+			return true
+	return false
+
+
+## Closes the old host socket after a short grace period. The host's notice
+## travels as its own UDP datagram; a disconnect sent right behind it would be
+## processed in the same client poll and hide the notice.
+func _retire_peer(peer: ENetMultiplayerPeer) -> void:
+	if not _host_peer_has_clients(peer):
+		peer.close()
+		return
+	_retiring_peers.append({"peer": peer, "left": HOST_NOTICE_GRACE})
+
+
+func _close_retiring_peers() -> void:
+	for raw in _retiring_peers:
+		var peer: ENetMultiplayerPeer = (raw as Dictionary).get("peer")
+		if peer != null:
+			peer.close()
+	_retiring_peers.clear()
+
+
+## Closes each retired host socket once its notice grace period has elapsed.
+func _tick_retiring_peers(delta: float) -> void:
+	if _retiring_peers.is_empty():
+		return
+	var keep: Array = []
+	for raw in _retiring_peers:
+		var entry: Dictionary = raw
+		entry["left"] = float(entry.get("left", 0.0)) - delta
+		var peer: ENetMultiplayerPeer = entry.get("peer")
+		if peer == null:
+			continue
+		if float(entry["left"]) <= 0.0:
+			peer.close()
+		else:
+			keep.append(entry)
+	_retiring_peers = keep
 
 
 func _lobby_state() -> Dictionary:
 	return {"order": order.duplicate(), "players": players.duplicate(true),
 		"running": match_running, "mode": match_mode, "tournament": tournament}
+
+
+## Why the host is closing the session, phrased for the other players' screens.
+func _host_closed_reason() -> String:
+	if match_running and not match_over:
+		return "The host ended the LAN match."
+	return "The host closed the LAN lobby."
 
 
 func _apply_lobby_state(state: Dictionary) -> void:
@@ -368,9 +495,11 @@ func _unique_name(raw: String, fallback: String) -> String:
 	return candidate
 
 
-func _on_peer_connected(_id: int) -> void:
+func _on_peer_connected(id: int) -> void:
 	# The client introduces itself with _srv_hello; nothing to do until then.
-	pass
+	# The host tunes every guest; a client only ever talks to peer 1 (the host).
+	if is_host or id == 1:
+		_tune_peer(id)
 
 
 func _on_peer_disconnected(id: int) -> void:
@@ -381,6 +510,7 @@ func _on_peer_disconnected(id: int) -> void:
 func _on_connected_to_server() -> void:
 	if not session_active or is_host:
 		return
+	_tune_peer(1)
 	rpc_id(1, "_srv_hello", _pending_name)
 
 
@@ -388,13 +518,15 @@ func _on_connection_failed() -> void:
 	if not session_active or is_host:
 		return
 	var target := host_address
-	_abort_client("Could not reach the host at %s." % target)
+	_abort_client("Could not reach the host at %s. Make sure the host is still in the LAN lobby and both devices are on the same Wi-Fi." % target)
 
 
 func _on_server_disconnected() -> void:
 	if not session_active or is_host:
 		return
-	_abort_client("The host closed the LAN game.")
+	# No host-closed notice arrived first: the link died (host asleep, app
+	# killed, Wi-Fi dropped) or ENet timed the peer out.
+	_abort_client("Lost connection to the host. The host may have quit, or their device went to sleep or left the Wi-Fi.")
 
 
 func _abort_client(reason: String) -> void:
@@ -423,8 +555,11 @@ func _host_remove_peer(id: int) -> void:
 			"elapsed": float(p.get("elapsed", 0.0)), "won": false, "over": true,
 			"left": true, "level": int(p.get("level", 0)), "pieces": int(p.get("pieces", 0)),
 		}
-		_host_apply_finish(id, pseudo)
+		# Relay the leaving result BEFORE resolving it: resolving can end the
+		# race or open the next tournament round, and those must reach clients
+		# after the stale finish for the roster it belongs to.
 		rpc("_cli_finish", id, pseudo)
+		_host_apply_finish(id, pseudo)
 	players.erase(id)
 	order.erase(id)
 	if match_running and not match_over and order.is_empty():
@@ -447,7 +582,7 @@ func _srv_hello(pname: String) -> void:
 	if match_running or players.size() >= MAX_PLAYERS:
 		var reason := "The lobby is full."
 		if match_running:
-			reason = "That match has already started."
+			reason = "That match has already started. Ask the host to return everyone to the LAN lobby."
 		rpc_id(id, "_cli_reject", reason)
 		return
 	if not players.has(id):
@@ -476,6 +611,16 @@ func _cli_lobby(state: Dictionary) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _cli_reject(reason: String) -> void:
+	if is_host or not session_active:
+		return
+	_abort_client(reason)
+
+
+## Sent by the host just before it closes the session (leaving the match,
+## returning to the menu or closing the lobby), so clients can tell a
+## deliberate end from a lost link.
+@rpc("authority", "call_remote", "reliable")
+func _cli_host_closed(reason: String) -> void:
 	if is_host or not session_active:
 		return
 	_abort_client(reason)
@@ -569,6 +714,81 @@ func push_progress(progress_lines: int, progress_score: int, over_now: bool, ela
 		rpc_id(1, "_srv_progress", progress_lines, progress_score, over_now, elapsed_now)
 
 
+## Keeps a live board snapshot small and well-formed before it is stored or
+## relayed. `cells` is a 10x20 grid (0 empty, 1..7 colour index + 1); `piece`
+## holds x,y pairs for the active piece.
+func _sanitize_spectate(snapshot: Dictionary) -> Dictionary:
+	var cells := PackedByteArray()
+	var raw_cells: Variant = snapshot.get("cells", PackedByteArray())
+	if typeof(raw_cells) == TYPE_PACKED_BYTE_ARRAY:
+		cells = (raw_cells as PackedByteArray).duplicate()
+	if cells.size() != SPECTATE_CELLS:
+		cells.resize(SPECTATE_CELLS)
+	var piece := PackedInt32Array()
+	var raw_piece: Variant = snapshot.get("piece", PackedInt32Array())
+	if typeof(raw_piece) == TYPE_PACKED_INT32_ARRAY:
+		piece = (raw_piece as PackedInt32Array).duplicate()
+	if piece.size() % 2 != 0:
+		piece.resize(piece.size() - 1)
+	if piece.size() > 16:
+		piece.resize(16)
+	return {
+		"cells": cells, "piece": piece,
+		"piece_color": clampi(int(snapshot.get("piece_color", -1)), -1, 6),
+		"lines": maxi(0, int(snapshot.get("lines", 0))),
+		"score": maxi(0, int(snapshot.get("score", 0))),
+		"elapsed": maxf(0.0, float(snapshot.get("elapsed", 0.0))),
+		"finished": bool(snapshot.get("finished", false)),
+		"won": bool(snapshot.get("won", false)),
+	}
+
+
+func _store_spectate(id: int, snapshot: Dictionary) -> void:
+	spectate[id] = snapshot
+	spectate_rev += 1
+	spectate_changed.emit()
+
+
+## Publishes this player's live board while they are playing a tournament bout.
+## Snapshots travel unreliable-ordered: a lost frame is replaced 0.15 s later
+## and never delays progress or finish packets.
+func publish_spectate(snapshot: Dictionary) -> void:
+	if not session_active or not match_running or match_over or not tournament:
+		return
+	if not is_player_playing(local_id()):
+		return
+	var clean := _sanitize_spectate(snapshot)
+	if is_host:
+		_store_spectate(1, clean)
+		rpc("_cli_spectate", 1, clean)
+	else:
+		rpc_id(1, "_srv_spectate", clean)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _srv_spectate(snapshot: Dictionary) -> void:
+	if not is_host or not session_active or not match_running or match_over:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if not tournament or not is_player_playing(id):
+		return
+	var clean := _sanitize_spectate(snapshot)
+	_store_spectate(id, clean)
+	# Relay to everyone except the sender, whose own card never shows itself.
+	for peer_id in multiplayer.get_peers():
+		if int(peer_id) != id:
+			rpc_id(int(peer_id), "_cli_spectate", id, clean)
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _cli_spectate(id: int, snapshot: Dictionary) -> void:
+	if is_host or not session_active or not match_running:
+		return
+	if not players.has(int(id)):
+		return
+	_store_spectate(int(id), _sanitize_spectate(snapshot))
+
+
 func _sanitize_result(result: Dictionary) -> Dictionary:
 	return {
 		"won": bool(result.get("won", false)),
@@ -650,8 +870,8 @@ func _host_apply_finish(id: int, result: Dictionary) -> void:
 		progress_changed.emit()
 		return
 	if tournament:
-		# Tournament bouts never end the whole event on a single result: both
-		# players of the pair must be done before a winner is carried forward.
+		# Tournament bouts resolve per match: a goal reached wins the bout at
+		# once, while a top-out waits for the opponent (or a walkover).
 		_host_tour_check_round()
 		return
 	if bool(result.get("won", false)):
@@ -842,8 +1062,9 @@ func is_player_eliminated(pid: int) -> bool:
 	return bool(info.get("done", false)) and int(info.get("winner", 0)) != pid
 
 
-## Resolves one match of `round_index` on the host when it is ready:
-## both players reported a result, or one/both players have left (walkover).
+## Resolves one match of `round_index` on the host when it is ready: a player
+## reached the line goal (wins at once, even if the opponent is still running),
+## both players topped out, or one/both players have left (walkover).
 ## Returns true when the bracket changed.
 func _host_tour_resolve_match(round_index: int, match_index: int) -> bool:
 	var m := MatchRules.bracket_match(bracket, round_index, match_index)
@@ -861,17 +1082,52 @@ func _host_tour_resolve_match(round_index: int, match_index: int) -> bool:
 	if a_present and b_present:
 		var pa: Dictionary = players[a_pid]
 		var pb: Dictionary = players[b_pid]
-		if not (bool(pa.get("finished", false)) and bool(pb.get("finished", false))):
-			return false
-		var first := {
-			"won": bool(pa.get("won", false)), "lines": int(pa.get("lines", 0)),
-			"score": int(pa.get("score", 0)), "elapsed": float(pa.get("elapsed", 0.0)),
-		}
-		var second := {
-			"won": bool(pb.get("won", false)), "lines": int(pb.get("lines", 0)),
-			"score": int(pb.get("score", 0)), "elapsed": float(pb.get("elapsed", 0.0)),
-		}
-		winner_idx = a_idx if MatchRules.bout_winner(first, second) == 0 else b_idx
+		# A peer that left mid-bout is a walkover for the player still here,
+		# even if that player had already topped out.
+		var a_left := bool(pa.get("left", false))
+		var b_left := bool(pb.get("left", false))
+		if a_left or b_left:
+			if a_left and b_left:
+				winner_idx = -1
+			elif a_left:
+				winner_idx = b_idx
+			else:
+				winner_idx = a_idx
+		else:
+			var a_finished := bool(pa.get("finished", false))
+			var b_finished := bool(pb.get("finished", false))
+			var a_won := a_finished and bool(pa.get("won", false))
+			var b_won := b_finished and bool(pb.get("won", false))
+			if a_won or b_won:
+				# Reaching the line goal ends the bout at once: the opponent
+				# loses even if they are still playing on their own device.
+				if a_won and b_won:
+					var first := {
+						"won": true, "lines": int(pa.get("lines", 0)),
+						"score": int(pa.get("score", 0)), "elapsed": float(pa.get("elapsed", 0.0)),
+					}
+					var second := {
+						"won": true, "lines": int(pb.get("lines", 0)),
+						"score": int(pb.get("score", 0)), "elapsed": float(pb.get("elapsed", 0.0)),
+					}
+					winner_idx = a_idx if MatchRules.bout_winner(first, second) == 0 else b_idx
+				else:
+					winner_idx = a_idx if a_won else b_idx
+			elif a_finished and b_finished:
+				# Both topped out: more lines, then score, then faster time.
+				var first := {
+					"won": false, "lines": int(pa.get("lines", 0)),
+					"score": int(pa.get("score", 0)), "elapsed": float(pa.get("elapsed", 0.0)),
+				}
+				var second := {
+					"won": false, "lines": int(pb.get("lines", 0)),
+					"score": int(pb.get("score", 0)), "elapsed": float(pb.get("elapsed", 0.0)),
+				}
+				winner_idx = a_idx if MatchRules.bout_winner(first, second) == 0 else b_idx
+			else:
+				# One player topped out and the other is still running: wait
+				# for the other to reach the goal or top out too.
+				return false
 	elif a_present:
 		winner_idx = a_idx
 	elif b_present:
@@ -927,6 +1183,8 @@ func _host_begin_tour_round() -> void:
 	local_won = false
 	winner_id = 0
 	final_standings = []
+	spectate = {}
+	spectate_rev += 1
 	var guard := 0
 	while guard < 16:
 		guard += 1
@@ -1006,6 +1264,8 @@ func _finish_tournament() -> void:
 	winner_id = champion_id
 	final_standings = _tournament_standings()
 	local_won = champion_id > 0 and champion_id == local_id()
+	spectate = {}
+	spectate_rev += 1
 	rpc("_cli_tour_sync", tour_round, bracket.duplicate(true), champion_id)
 	rpc("_cli_match_over", winner_id, final_standings)
 	match_ended.emit()
@@ -1033,6 +1293,8 @@ func _cli_tour_round(round_index: int, bracket_data: Dictionary, roster: Diction
 	match_over = false
 	winner_id = 0
 	final_standings = []
+	spectate = {}
+	spectate_rev += 1
 	var raw: Variant = roster
 	if typeof(raw) == TYPE_DICTIONARY:
 		players = {}
@@ -1149,6 +1411,7 @@ func _parse_beacon(text: String, ip: String) -> bool:
 
 
 func _process(delta: float) -> void:
+	_tick_retiring_peers(delta)
 	if session_active and is_host:
 		_beacon_timer -= delta
 		if _beacon_timer <= 0.0:

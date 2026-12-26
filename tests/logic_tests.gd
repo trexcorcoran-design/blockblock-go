@@ -365,7 +365,7 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.4.2" and Branding.VERSION_TAG == "v1.4.2", "version is 1.4.2")
+	_check(Branding.VERSION == "1.4.3" and Branding.VERSION_TAG == "v1.4.3", "version is 1.4.3")
 	_check(Branding.WEB_URL == "https://trexcorcoran-design.github.io/blockblock-go/",
 		"web version URL points at the GitHub Pages site")
 	_check(Branding.MODES == ["champions", "classic", "impossible"],
@@ -1367,24 +1367,28 @@ func _test_net_play_tournament() -> void:
 		"LAN bracket lines are ready for the overlays")
 	_check(not MatchRules.bracket_round_complete(np.bracket, 0), "round 0 is not complete before the bout is played")
 
-	# A bout only resolves after BOTH players report.
+	# A bout with no results cannot be resolved.
 	_check(not np._host_tour_resolve_match(0, 3), "a bout with no results cannot be resolved")
 	var pa: Dictionary = np.players[a_pid]
 	pa["finished"] = true
+	pa["won"] = false
+	pa["lines"] = 34
+	pa["score"] = 5000
+	pa["elapsed"] = 20.0
+	_check(not np._host_tour_resolve_match(0, 3),
+		"a topped-out player waits for the opponent to reach the goal or top out")
+	_check(bool(np.tournament_match_for(a_pid).get("playing", false))
+		and bool(np.is_player_playing(a_pid)), "a finished player still counts as in the bout until it resolves")
 	pa["won"] = true
 	pa["lines"] = 40
 	pa["score"] = 800
 	pa["elapsed"] = 55.0
-	(np.players[b_pid] as Dictionary)["finished"] = true
-	(np.players[b_pid] as Dictionary)["won"] = false
-	(np.players[b_pid] as Dictionary)["lines"] = 34
-	(np.players[b_pid] as Dictionary)["score"] = 5000
-	(np.players[b_pid] as Dictionary)["elapsed"] = 20.0
-	_check(bool(np.tournament_match_for(a_pid).get("playing", false))
-		and bool(np.is_player_playing(a_pid)), "a finished player still counts as in the bout until it resolves")
-	_check(np._host_tour_resolve_match(0, 3), "a bout resolves once both players have reported")
+	_check(np._host_tour_resolve_match(0, 3),
+		"reaching the goal resolves the bout at once while the opponent is still playing")
 	_check(int(MatchRules.bracket_match(np.bracket, 0, 3)["winner"]) == a_idx,
-		"the goal run beats the opponent's top-out in LAN")
+		"the goal run wins the bout even though the opponent never reported")
+	_check(not bool((np.players[b_pid] as Dictionary).get("finished", false)),
+		"the beaten opponent is eliminated without having to finish their run")
 	_check(MatchRules.bracket_round_complete(np.bracket, 0), "round 0 completes with the last bout")
 	_check(not np._host_tour_resolve_match(0, 3), "a resolved bout cannot be resolved twice")
 	var sf0: Dictionary = MatchRules.bracket_match(np.bracket, 1, 0)
@@ -1446,6 +1450,47 @@ func _test_net_play_tournament() -> void:
 	_check(int(MatchRules.bracket_match(np2.bracket, 0, 1)["winner"]) == -1
 		and bool(MatchRules.bracket_match(np2.bracket, 0, 1)["done"]),
 		"a bout with nobody left is recorded as no result")
+
+	# Both players topped out: more lines, then score, then faster time decides.
+	var np4 = _net_host([1, 51], 55)
+	var m4: Dictionary = MatchRules.bracket_match(np4.bracket, 0, 0)
+	var p4a := int(np4.bracket_order[int(m4["a"])])
+	var p4b := int(np4.bracket_order[int(m4["b"])])
+	np4.players[p4a]["finished"] = true
+	np4.players[p4a]["won"] = false
+	np4.players[p4a]["lines"] = 20
+	np4.players[p4a]["score"] = 1000
+	np4.players[p4a]["elapsed"] = 30.0
+	_check(not np4._host_tour_resolve_match(0, 0),
+		"one top-out still waits for the other player")
+	np4.players[p4b]["finished"] = true
+	np4.players[p4b]["won"] = false
+	np4.players[p4b]["lines"] = 25
+	np4.players[p4b]["score"] = 500
+	np4.players[p4b]["elapsed"] = 40.0
+	_check(np4._host_tour_resolve_match(0, 0), "two top-outs resolve the bout")
+	_check(int(MatchRules.bracket_match(np4.bracket, 0, 0)["winner"]) == int(m4["b"]),
+		"more lines wins when both players top out")
+	# A player who leaves hands the bout to the opponent even if the opponent
+	# had already topped out.
+	var np5 = _net_host([1, 61], 56)
+	var m5: Dictionary = MatchRules.bracket_match(np5.bracket, 0, 0)
+	var p5a := int(np5.bracket_order[int(m5["a"])])
+	var p5b := int(np5.bracket_order[int(m5["b"])])
+	np5.players[p5a]["finished"] = true
+	np5.players[p5a]["won"] = false
+	np5.players[p5a]["lines"] = 3
+	np5.players[p5a]["score"] = 50
+	np5.players[p5a]["elapsed"] = 10.0
+	np5.players[p5b]["finished"] = true
+	np5.players[p5b]["won"] = false
+	np5.players[p5b]["left"] = true
+	np5.players[p5b]["lines"] = 39
+	np5.players[p5b]["score"] = 9000
+	np5.players[p5b]["elapsed"] = 50.0
+	_check(np5._host_tour_resolve_match(0, 0), "a left opponent resolves the bout as a walkover")
+	_check(int(MatchRules.bracket_match(np5.bracket, 0, 0)["winner"]) == int(m5["a"]),
+		"the player still in the session advances by walkover even after topping out")
 
 	# Champion and final standings bookkeeping.
 	var np3 = _net_host([1, 31, 32, 33], 88)
@@ -1530,8 +1575,26 @@ func _test_net_play_tournament() -> void:
 	_check(not idle.match_running and idle_rounds[0] == 0 and idle.tour_round == 0 and idle.champion_id == 0,
 		"client packets are ignored without an active session")
 	_check(idle.tournament_match_for(1).is_empty(), "a non-tournament session has no match info")
+	# Spectator snapshot sanitising and storage.
+	var dirty := {"cells": PackedByteArray([1, 2, 3]), "piece": PackedInt32Array([1, 2, 3]),
+		"piece_color": 99, "lines": -5, "score": -2, "elapsed": -1.0}
+	var clean_snap: Dictionary = np._sanitize_spectate(dirty)
+	_check((clean_snap["cells"] as PackedByteArray).size() == NetPlay.SPECTATE_CELLS,
+		"spectator snapshots pad the board grid to 10x20")
+	_check((clean_snap["piece"] as PackedInt32Array).size() == 2
+		and int(clean_snap["piece_color"]) == 6 and int(clean_snap["lines"]) == 0
+		and int(clean_snap["score"]) == 0 and float(clean_snap["elapsed"]) == 0.0,
+		"spectator snapshots trim odd piece data and clamp values")
+	var rev_before: int = np.spectate_rev
+	var seen := [0]
+	np.spectate_changed.connect(func() -> void: seen[0] += 1)
+	np._store_spectate(7, clean_snap)
+	_check(np.spectate.has(7) and np.spectate_rev == rev_before + 1 and seen[0] == 1,
+		"storing a spectator snapshot bumps the revision and notifies views")
 	idle.free()
 	cl.free()
+	np5.free()
+	np4.free()
 	np3.free()
 	np2.free()
 	np.free()

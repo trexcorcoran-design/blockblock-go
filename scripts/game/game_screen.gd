@@ -17,6 +17,8 @@ extends Control
 
 static var start_mode := "champions"
 
+const SpectatorBoardScript := preload("res://scripts/game/spectator_board.gd")
+
 const MODE_CLASSIC := "classic"
 const MODE_CHAMPIONS := "champions"
 const MODE_IMPOSSIBLE := "impossible"
@@ -136,15 +138,20 @@ var _hud_power_text := ""
 
 # LAN overlay / progress bookkeeping.
 var _net_progress_timer := 0.0
+var _net_spectate_timer := 0.0
 var _net_last_lines := -1
 var _net_last_score := -1
 var _net_last_elapsed := -1
 var _net_last_over := false
 var _lan_players_box: VBoxContainer
-var _lan_overlay_kind := ""   # "" | "waiting" | "final" | "ended"
+var _lan_overlay_kind := ""   # "" | "waiting" | "final" | "ended" | "confirm"
 var _lan_overlay_message := ""
 var _lan_finished_sig := ""
 var _lan_ended := false
+var _lan_confirm_from := ""   # pause | waiting — overlay to restore on CANCEL
+## Which live bout the waiting panel is watching; -1 picks the local player's
+## own bout when there is one, otherwise the first live match.
+var _lan_watch_index := -1
 ## Set while a LAN tournament round switch is reloading this scene, so the
 ## result handler does not redraw a waiting overlay over the reload.
 var _lan_reloading := false
@@ -355,11 +362,13 @@ func _start_game() -> void:
 	_power_shield_charges = 0
 	_hud_power_text = ""
 	_net_progress_timer = 0.0
+	_net_spectate_timer = 0.0
 	_net_last_lines = -1
 	_net_last_score = -1
 	_net_last_over = false
 	_net_last_elapsed = 1
 	_lan_ended = false
+	_lan_watch_index = -1
 	if _multiplayer() and mode != MODE_CLASSIC:
 		# Every player in a party or LAN match gets the same piece sequence.
 		seed(PartyManager.seed_value if _party else NetPlay.seed_value)
@@ -1788,11 +1797,26 @@ func _build_pause_overlay() -> void:
 		var restart := Ui.button(restart_text, 20, false)
 		restart.pressed.connect(func() -> void: get_tree().reload_current_scene())
 		box.add_child(restart)
+	elif NetPlay.is_host and NetPlay.session_active:
+		# The host can go back to the lobby without dropping anyone, so a new
+		# player can join or the match can be restarted.
+		var lobby := Ui.button("RETURN TO LOBBY", 20, true)
+		lobby.pressed.connect(_show_lan_host_return_confirm.bind("pause"))
+		box.add_child(lobby)
+		var host_note := Ui.wrapped(
+			"Returning to the lobby ends this match for everyone but keeps every player connected. "
+			+ "Leaving as host closes the LAN game for everyone.", 12, Ui.MUTED)
+		host_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		host_note.custom_minimum_size = Vector2(400, 0)
+		box.add_child(host_note)
 
 	var quit_text := "LEAVE MATCH" if _lan else "MAIN MENU"
 	var quit := Ui.button(quit_text, 20, false)
 	if _lan:
-		quit.pressed.connect(_leave_multiplayer)
+		if NetPlay.is_host and NetPlay.session_active:
+			quit.pressed.connect(_show_lan_host_leave_confirm.bind("pause"))
+		else:
+			quit.pressed.connect(_leave_multiplayer)
 	else:
 		quit.pressed.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
 	box.add_child(quit)
@@ -2680,10 +2704,17 @@ func _finish_multiplayer(won: bool) -> void:
 			_show_lan_overlay()
 
 
-## Pushes this player's live progress to the other LAN players while playing.
+## Pushes this player's live progress to the other LAN players while playing,
+## plus a miniature board snapshot during tournament bouts so waiting and
+## eliminated players can watch the match.
 func _tick_net(delta: float) -> void:
 	if not _lan or _lan_ended or NetPlay.match_over or not NetPlay.session_active:
 		return
+	if NetPlay.tournament and NetPlay.is_player_playing(NetPlay.local_id()):
+		_net_spectate_timer -= delta
+		if _net_spectate_timer <= 0.0:
+			_net_spectate_timer = NetPlay.SPECTATE_INTERVAL
+			NetPlay.publish_spectate(_spectate_snapshot())
 	_net_progress_timer -= delta
 	if _net_progress_timer > 0.0 and lines == _net_last_lines and score == _net_last_score:
 		return
@@ -2695,15 +2726,67 @@ func _tick_net(delta: float) -> void:
 	NetPlay.push_progress(lines, score, false, elapsed)
 
 
+## Compact board snapshot for the LAN tournament spectator view: locked cells
+## as 200 bytes (0 empty, 1..7 colour + 1), active piece as x,y pairs.
+func _spectate_snapshot() -> Dictionary:
+	var cells := PackedByteArray()
+	cells.resize(CLASSIC_FIELD_W * CLASSIC_FIELD_H)
+	var idx := 0
+	for y in range(board.height):
+		var row: Array = board.cells[y]
+		for x in range(board.width):
+			var c := int(row[x])
+			cells[idx] = 0 if c < 0 else clampi(c + 1, 1, 7)
+			idx += 1
+	var piece := PackedInt32Array()
+	var color := -1
+	if piece_type != "":
+		color = Tetromino.color_index(piece_type)
+		for b in _blocks():
+			piece.append(b.x)
+			piece.append(b.y)
+	return {
+		"cells": cells, "piece": piece, "piece_color": color,
+		"lines": lines, "score": score, "elapsed": elapsed,
+		"finished": state != "playing", "won": _won,
+	}
+
+
 func _on_net_progress() -> void:
 	if not _lan or _lan_ended or _lan_reloading:
 		return
+	_sync_lan_tour_bout()
 	_update_lan_panel()
 	if _lan_overlay_kind == "waiting":
 		var sig := _lan_sig()
 		if sig != _lan_finished_sig:
 			_lan_finished_sig = sig
 			_show_lan_overlay()
+
+
+## Stops this device's run the moment its tournament bout is decided without
+## the local player finishing: the opponent reached the goal first (the run is
+## lost at once) or the opponent left (the run is parked as a walkover win).
+## The host resolves the bout immediately, so a still-playing loser must not
+## keep dropping pieces behind the waiting panel.
+func _sync_lan_tour_bout() -> void:
+	if not _lan or _lan_ended or _lan_reloading or not NetPlay.tournament or NetPlay.match_over:
+		return
+	if state != "playing" or NetPlay.is_player_playing(NetPlay.local_id()):
+		return
+	var info := NetPlay.tournament_match_for(NetPlay.local_id())
+	if info.is_empty() or not bool(info.get("done", false)):
+		return
+	var won_match := bool(info.get("won_match", false))
+	_release_touch()
+	if won_match:
+		state = "paused"
+	else:
+		state = "over"
+		Audio.play("gameover")
+	_lan_overlay_kind = "waiting"
+	_lan_finished_sig = _lan_sig()
+	_show_lan_overlay()
 
 
 ## Rebuilds the LAN waiting / final / ended overlay.
@@ -2724,7 +2807,9 @@ func _show_lan_overlay() -> void:
 	var panel := Ui.panel(Color("111b30"), 18, 26)
 	panel.custom_minimum_size = Vector2(640, 0)
 	center.add_child(panel)
-	var box := Ui.vbox(10)
+	# The live tournament waiting panel carries two spectator boards, so it uses
+	# a slightly tighter rhythm to stay on one screen; the center is scrollable.
+	var box := Ui.vbox(8 if (NetPlay.tournament and kind == "waiting") else 10)
 	panel.add_child(box)
 
 	if NetPlay.tournament and not NetPlay.bracket.is_empty() and (kind == "waiting" or kind == "final"):
@@ -2786,10 +2871,23 @@ func _show_lan_overlay() -> void:
 			wait.custom_minimum_size = Vector2(0, 46)
 			wait.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 			actions.add_child(wait)
+		var host_in_match := kind == "waiting" and NetPlay.is_host and NetPlay.session_active
+		if host_in_match:
+			# The host can collect everyone back in the lobby (for example to
+			# let a late player join) without disconnecting anybody.
+			var to_lobby := Ui.button("RETURN TO LOBBY", 18, true, 240)
+			to_lobby.custom_minimum_size = Vector2(240, 46)
+			to_lobby.pressed.connect(_show_lan_host_return_confirm.bind("waiting"))
+			actions.add_child(to_lobby)
 		var menu := Ui.button("LEAVE MATCH" if kind != "ended" else "MAIN MENU", 18, kind == "ended", 220)
 		menu.custom_minimum_size = Vector2(220, 46)
-		menu.pressed.connect(_leave_multiplayer)
+		if host_in_match:
+			menu.pressed.connect(_show_lan_host_leave_confirm.bind("waiting"))
+		else:
+			menu.pressed.connect(_leave_multiplayer)
 		actions.add_child(menu)
+		if host_in_match:
+			_clear_overlay_button_focus(actions)
 
 
 ## Tournament overlay body: waiting / eliminated / through-to-next-round while
@@ -2899,6 +2997,34 @@ func _fill_lan_tour_overlay(box: VBoxContainer, kind: String) -> void:
 			lines, _num(score), _clock(elapsed)], 15, Ui.TEXT)
 		mine.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(mine)
+	# Waiting and eliminated players can watch the live bout(s) of this round.
+	var live_bouts := _lan_live_bouts()
+	if not live_bouts.is_empty():
+		var watch_idx := _lan_watch_index
+		if watch_idx < 0 or watch_idx >= live_bouts.size():
+			watch_idx = 0
+			for i in range(live_bouts.size()):
+				var candidate: Dictionary = live_bouts[i]
+				if int(candidate.get("a", 0)) == me or int(candidate.get("b", 0)) == me:
+					watch_idx = i
+					break
+		var bout: Dictionary = live_bouts[watch_idx]
+		var live_head := Ui.section("LIVE - %s" % round_name, 13)
+		live_head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(live_head)
+		var boards_row := Ui.hbox(18)
+		boards_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		box.add_child(boards_row)
+		for raw_pid in [int(bout.get("a", 0)), int(bout.get("b", 0))]:
+			var pid := int(raw_pid)
+			var card = SpectatorBoardScript.new()
+			card.setup(pid, NetPlay.player_name_of(pid))
+			boards_row.add_child(card)
+		if live_bouts.size() > 1:
+			var watch_btn := Ui.button("WATCH ANOTHER MATCH", 14, false, 260)
+			watch_btn.custom_minimum_size = Vector2(260, 36)
+			watch_btn.pressed.connect(_lan_next_watch.bind(watch_idx, live_bouts.size()))
+			box.add_child(watch_btn)
 	var bhead2 := Ui.section("BRACKET", 14)
 	bhead2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(bhead2)
@@ -2911,10 +3037,49 @@ func _fill_lan_tour_overlay(box: VBoxContainer, kind: String) -> void:
 	var actions2 := Ui.hbox(10)
 	actions2.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_child(actions2)
+	if NetPlay.is_host and NetPlay.session_active:
+		var to_lobby := Ui.button("RETURN TO LOBBY", 18, true, 240)
+		to_lobby.custom_minimum_size = Vector2(240, 46)
+		to_lobby.pressed.connect(_show_lan_host_return_confirm.bind("waiting"))
+		actions2.add_child(to_lobby)
 	var leave := Ui.button("LEAVE MATCH", 18, false, 220)
 	leave.custom_minimum_size = Vector2(220, 46)
-	leave.pressed.connect(_leave_multiplayer)
+	if NetPlay.is_host and NetPlay.session_active:
+		leave.pressed.connect(_show_lan_host_leave_confirm.bind("waiting"))
+	else:
+		leave.pressed.connect(_leave_multiplayer)
 	actions2.add_child(leave)
+	if NetPlay.is_host and NetPlay.session_active:
+		_clear_overlay_button_focus(actions2)
+
+
+## Live bouts in the current tournament round: undecided matches with both
+## players still in the session. Used to pick what waiting players watch.
+func _lan_live_bouts() -> Array:
+	var out: Array = []
+	if not NetPlay.tournament or NetPlay.bracket.is_empty():
+		return out
+	var rounds: Array = NetPlay.bracket.get("rounds", [])
+	if NetPlay.tour_round < 0 or NetPlay.tour_round >= rounds.size():
+		return out
+	var list: Array = rounds[NetPlay.tour_round]
+	for mi in range(list.size()):
+		var m: Dictionary = list[mi]
+		if bool(m.get("done", false)):
+			continue
+		var a_pid := NetPlay.bracket_pid(int(m.get("a", -1)))
+		var b_pid := NetPlay.bracket_pid(int(m.get("b", -1)))
+		if a_pid > 0 and b_pid > 0:
+			out.append({"match": mi, "a": a_pid, "b": b_pid})
+	return out
+
+
+func _lan_next_watch(current: int, count: int) -> void:
+	if count <= 0:
+		return
+	_lan_watch_index = posmod(current + 1, count)
+	_lan_finished_sig = _lan_sig()
+	_show_lan_overlay()
 
 
 func _clear_overlay_button_focus(actions: HBoxContainer) -> void:
@@ -2926,10 +3091,94 @@ func _clear_overlay_button_focus(actions: HBoxContainer) -> void:
 
 func _lan_back_to_lobby() -> void:
 	_clear_overlay()
+	_lan_confirm_from = ""
+	_lan_overlay_kind = ""
 	if NetPlay.is_host and NetPlay.session_active:
 		NetPlay.return_to_lobby()
 	else:
 		_go_scene("res://scenes/multiplayer.tscn")
+
+
+## Host only: confirms going back to the lobby mid-match. Everyone stays
+## connected and lands in the LAN lobby, where a new player can join.
+func _show_lan_host_return_confirm(from_kind: String) -> void:
+	if not _lan or _lan_ended or not NetPlay.is_host or not NetPlay.session_active:
+		return
+	_show_lan_confirm_overlay(from_kind, "RETURN EVERYONE TO THE LOBBY?",
+		"This ends the current match for everyone and keeps all players connected. "
+		+ "Back in the LAN lobby, a new player can join and you can start a fresh match.",
+		"RETURN TO LOBBY", _lan_back_to_lobby, false)
+
+
+## Host only: leaving mid-match closes the LAN game for everyone, so spell that
+## out and offer the lobby instead (which keeps the other players connected).
+func _show_lan_host_leave_confirm(from_kind: String) -> void:
+	if not _lan or _lan_ended or not NetPlay.is_host or not NetPlay.session_active:
+		_leave_multiplayer()
+		return
+	_show_lan_confirm_overlay(from_kind, "LEAVE THE LAN GAME?",
+		"You are hosting. Leaving closes the LAN game and disconnects every other player. "
+		+ "To add a player or keep everyone together, return to the lobby instead.",
+		"RETURN TO LOBBY", _lan_back_to_lobby, true)
+
+
+func _show_lan_confirm_overlay(from_kind: String, title_text: String, detail: String,
+		confirm_text: String, confirm_action: Callable, offer_leave: bool) -> void:
+	_lan_confirm_from = from_kind
+	_lan_overlay_kind = "confirm"
+	_clear_overlay()
+	_overlay.visible = true
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.09, 0.9)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(dim)
+	var center := _finish_center()
+	var panel := Ui.panel(Color("111b30"), 18, 26)
+	panel.custom_minimum_size = Vector2(640, 0)
+	center.add_child(panel)
+	var box := Ui.vbox(10)
+	panel.add_child(box)
+	box.add_child(Ui.title(title_text, 34, Ui.GOLD))
+	var dl := Ui.wrapped(detail, 15, Ui.ACCENT)
+	dl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	dl.custom_minimum_size = Vector2(570, 0)
+	box.add_child(dl)
+	box.add_child(Ui.spacer(4))
+	var actions := Ui.hbox(10)
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(actions)
+	var confirm_btn := Ui.button(confirm_text, 18, true, 230)
+	confirm_btn.custom_minimum_size = Vector2(230, 46)
+	confirm_btn.pressed.connect(confirm_action)
+	actions.add_child(confirm_btn)
+	if offer_leave:
+		var leave_btn := Ui.button("LEAVE & CLOSE LAN GAME", 16, false, 230)
+		leave_btn.custom_minimum_size = Vector2(230, 46)
+		leave_btn.pressed.connect(_leave_multiplayer)
+		actions.add_child(leave_btn)
+	var cancel := Ui.button("CANCEL", 18, false, 180)
+	cancel.custom_minimum_size = Vector2(180, 46)
+	cancel.pressed.connect(_lan_cancel_host_confirm)
+	actions.add_child(cancel)
+	confirm_btn.grab_focus()
+
+
+## CANCEL / KEEP PLAYING in a host confirmation returns to the overlay the host
+## came from (the pause menu or the live waiting/standings panel).
+func _lan_cancel_host_confirm() -> void:
+	var back := _lan_confirm_from
+	_lan_confirm_from = ""
+	if not NetPlay.session_active or _lan_ended:
+		return
+	if back == "pause" and state == "paused":
+		_lan_overlay_kind = ""
+		_build_pause_overlay()
+	elif back == "waiting" and NetPlay.match_running:
+		_lan_overlay_kind = "waiting"
+		_show_lan_overlay()
+	else:
+		_lan_overlay_kind = ""
+		_clear_overlay()
 
 
 func _leave_multiplayer() -> void:
@@ -2979,9 +3228,11 @@ func _on_net_tour_round(_round_index: int) -> void:
 		_release_touch()
 	_lan_overlay_kind = "waiting"
 	_lan_overlay_message = ""
+	_lan_watch_index = -1
 	_lan_finished_sig = _lan_sig()
 	_show_lan_overlay()
 	_update_lan_panel()
+
 
 
 func _on_net_session_ended(reason: String) -> void:
@@ -3003,6 +3254,8 @@ func _on_net_returned_to_lobby() -> void:
 	# Mark the session handled before leaving so _exit_tree does not tear down
 	# the lobby the players are returning to.
 	_lan_ended = true
+	_lan_confirm_from = ""
+	_lan_watch_index = -1
 	_clear_overlay()
 	_go_scene("res://scenes/multiplayer.tscn")
 

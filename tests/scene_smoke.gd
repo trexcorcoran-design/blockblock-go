@@ -33,6 +33,7 @@ func _ready() -> void:
 	await _test_party_tournament()
 	await _test_lan_contract()
 	await _test_lan_tournament_screen()
+	await _test_lan_host_controls()
 	await _test_multiplayer_lobby()
 	await _test_settings_and_clear_leaderboard()
 	await _test_updater()
@@ -325,6 +326,28 @@ func _overlay_text(node: Node) -> String:
 	for child in node.get_children():
 		out += _overlay_text(child)
 	return out
+
+
+## Spectator board cards nested under `node` (the live views on a waiting panel).
+func _spectator_cards(node: Node) -> Array:
+	var out: Array = []
+	var script: Script = node.get_script() as Script
+	if script != null and str(script.resource_path).ends_with("spectator_board.gd"):
+		out.append(node)
+	for child in node.get_children():
+		out.append_array(_spectator_cards(child))
+	return out
+
+
+## Emits `pressed` on the first button under `node` whose caption matches.
+func _press_overlay_button(node: Node, caption: String) -> bool:
+	if node is Button and (node as Button).text == caption:
+		(node as Button).pressed.emit()
+		return true
+	for child in node.get_children():
+		if _press_overlay_button(child, caption):
+			return true
+	return false
 
 
 # ------------------------------------------------------------------- games
@@ -1939,6 +1962,10 @@ func _test_lan_contract() -> void:
 	NetPlay.leave(true)
 	_check(NetPlay.lan_available(), "LAN is available on desktop builds")
 	_check(NetPlay.PORT == 47800 and NetPlay.DISCOVERY_PORT == 47801, "LAN uses the documented UDP ports")
+	_check(NetPlay.PEER_TIMEOUT_LIMIT <= NetPlay.PEER_TIMEOUT_MIN_MS
+		and NetPlay.PEER_TIMEOUT_MIN_MS <= NetPlay.PEER_TIMEOUT_MAX_MS
+		and NetPlay.PEER_TIMEOUT_MIN_MS >= 15000 and NetPlay.PEER_TIMEOUT_MAX_MS <= 60000,
+		"LAN peers tolerate long Wi-Fi or host stalls before ENet times them out")
 	var local := NetPlay.local_address()
 	_check(local.is_empty() or (local.split(".").size() == 4 and local != "127.0.0.1"
 		and not local.contains(":")), "LAN address hint is a non-loopback IPv4 address or empty")
@@ -1995,6 +2022,8 @@ func _test_lan_contract() -> void:
 	_check(NetPlay.host_game("Host", "powerup"), "host_game opens a LAN lobby")
 	_check(NetPlay.session_active and NetPlay.is_host and NetPlay.match_mode == "powerup",
 		"host owns the lobby and mode")
+	_check(NetPlay._keep_awake and not NetPlay._host_peer_has_clients(NetPlay._peer),
+		"hosting arms keep-awake and sees no real connected clients in this single-process test")
 	_check(NetPlay.players.size() == 1 and NetPlay.order == [1], "host is player 1")
 	_check(not NetPlay.is_ready_to_start(), "a lone host cannot start a match")
 	_check(not NetPlay.start_match(), "start_match refuses with fewer than 2 players")
@@ -2041,11 +2070,39 @@ func _test_lan_contract() -> void:
 
 	NetPlay.leave(true)
 	_check(not NetPlay.session_active and NetPlay.players.is_empty(), "leave closes the LAN session")
+	_check(not NetPlay._keep_awake and NetPlay._retiring_peers.is_empty(),
+		"leaving a session without connected clients clears keep-awake and retires nothing")
 	_check(NetPlay.join_game("127.0.0.1:47800", "Guest"), "join_game accepts host:port")
 	_check(NetPlay.session_active and not NetPlay.is_host and NetPlay.host_address == "127.0.0.1",
 		"join_game stores the host address")
+	_check(NetPlay._keep_awake, "joining arms keep-awake for the client too")
 	NetPlay.leave(true)
-	_check(not NetPlay.session_active, "leaving a pending join closes the client")
+	_check(not NetPlay.session_active and not NetPlay._keep_awake,
+		"leaving a pending join closes the client and clears keep-awake")
+
+	# --- Client-side end reasons (no real peer needed: drive the handlers).
+	_check(NetPlay._host_closed_reason() == "The host closed the LAN lobby.",
+		"host closing an idle lobby says the lobby was closed")
+	NetPlay.match_running = true
+	_check(NetPlay._host_closed_reason() == "The host ended the LAN match.",
+		"host closing a live match says the match was ended")
+	NetPlay._reset_match_state()
+	var ended_msgs: Array[String] = []
+	var on_client_ended := func(reason: String) -> void: ended_msgs.append(reason)
+	NetPlay.session_ended.connect(on_client_ended)
+	NetPlay.session_active = true
+	NetPlay.is_host = false
+	NetPlay._on_server_disconnected()
+	_check(ended_msgs.size() == 1 and ended_msgs[0].contains("Lost connection to the host")
+		and not ended_msgs[0].contains("closed") and not NetPlay.session_active,
+		"an abrupt host loss is reported as a lost connection, not a closed lobby")
+	NetPlay.session_active = true
+	NetPlay.is_host = false
+	NetPlay._cli_host_closed("The host ended the LAN match.")
+	_check(ended_msgs.size() == 2 and ended_msgs[1] == "The host ended the LAN match."
+		and not NetPlay.session_active,
+		"a deliberate host close carries its reason to the client")
+	NetPlay.session_ended.disconnect(on_client_ended)
 
 	# --- Tournament host flow (single process, simulated peers).
 	NetPlay.leave(true)
@@ -2086,18 +2143,17 @@ func _test_lan_contract() -> void:
 	NetPlay.report_finish({"won": true, "lines": 40, "score": 9000, "elapsed": 61.0})
 	_check(NetPlay.local_finished and not NetPlay.match_over,
 		"finishing a bout first does not end the tournament")
-	_check(not bool(MatchRules.bracket_match(NetPlay.bracket, 0, int(host_m["match"]))["done"]),
-		"the bout waits for the opponent's result")
+	_check(bool(MatchRules.bracket_match(NetPlay.bracket, 0, int(host_m["match"]))["done"]),
+		"the goal run wins the bout immediately without waiting for the opponent")
 	NetPlay.push_progress(0, 0, false, 99.0)
 	_check(int(NetPlay.players[1]["lines"]) == 40, "progress after finishing is ignored in a tournament")
 	var opp_pid := int(host_m["opponent"])
-	NetPlay._host_apply_finish(opp_pid, {"won": false, "lines": 10, "score": 500, "elapsed": 20.0})
 	_check(int(MatchRules.bracket_match(NetPlay.bracket, 0, int(host_m["match"]))["winner"])
 		== NetPlay.bracket_index_of(1), "the goal run wins the LAN semifinal")
 	_check(NetPlay.tour_round == 0 and not NetPlay.match_over and (tour_events["rounds"] as Array).is_empty(),
 		"the tournament waits for the other semifinal")
 	_check(NetPlay.is_player_eliminated(opp_pid) and not NetPlay.is_player_eliminated(1),
-		"the loser is eliminated and the host stays alive")
+		"the loser is eliminated at once and the host stays alive")
 	var other_m: Dictionary = {}
 	for mi in range(((NetPlay.bracket["rounds"] as Array)[0] as Array).size()):
 		var mm: Dictionary = MatchRules.bracket_match(NetPlay.bracket, 0, mi)
@@ -2120,10 +2176,8 @@ func _test_lan_contract() -> void:
 	_check(NetPlay.is_player_eliminated(other_a) and not NetPlay.is_player_eliminated(other_b),
 		"the losing semifinalist is out and the other winner is alive")
 	NetPlay.report_finish({"won": true, "lines": 40, "score": 11000, "elapsed": 52.0})
-	_check(not NetPlay.match_over, "the final waits for the second finalist")
-	NetPlay._host_apply_finish(other_b, {"won": false, "lines": 11, "score": 800, "elapsed": 30.0})
 	_check(NetPlay.match_over and NetPlay.champion_id == 1 and NetPlay.local_won,
-		"winning the final makes the host champion")
+		"winning the final makes the host champion at once")
 	_check(NetPlay.champion_name() == "Host", "the LAN champion is named")
 	_check(tour_events["ended"] == 1, "match_ended fires once for the tournament")
 	_check(NetPlay.final_standings.size() == 4 and int(NetPlay.final_standings[0]["id"]) == 1
@@ -2203,31 +2257,31 @@ func _test_lan_tournament_screen() -> void:
 	_check(panel_text.contains("Host (YOU)") and panel_text.contains("/40"),
 		"LAN panel marks the local player and the 40-line goal")
 
-	# Host finishes first: waiting panel while the opponent still runs.
+	# Host reaches the goal first: the bout is won at once, the opponent is
+	# eliminated without reporting, and the host waits for the other semifinal
+	# while watching it live.
 	game.lines = 40
 	game.score = 8000
 	game.elapsed = 55.0
 	game._win_game()
 	await _frames(2)
-	_check(game.state == "won" and NetPlay.local_finished, "the finished host run is reported to the LAN session")
+	_check(game.state == "won" and NetPlay.local_finished and NetPlay.local_won,
+		"the finished host run is reported to the LAN session")
 	_check(game._lan_overlay_kind == "waiting", "finishing a bout opens the tournament waiting panel")
-	var wait_text := _overlay_text(game._overlay)
-	_check(wait_text.contains("GOAL REACHED!") and wait_text.contains("Waiting for"),
-		"waiting panel says the run is done and waits for the opponent")
-	_check(wait_text.contains("SEMIFINAL") and wait_text.contains("BRACKET"),
-		"waiting panel shows the round and the bracket")
-	_check(wait_text.contains("LEAVE MATCH"), "waiting panel offers LEAVE MATCH")
 	var opp_pid := int(host_m.get("opponent", 0))
-	NetPlay._host_apply_finish(opp_pid, {"won": false, "lines": 9, "score": 400, "elapsed": 20.0})
-	await _frames(2)
-	_check(not NetPlay.match_over and NetPlay.tour_round == 0 and NetPlay.is_player_eliminated(opp_pid),
-		"the host advances and the beaten opponent is eliminated")
-	wait_text = _overlay_text(game._overlay)
-	_check(wait_text.contains("BOUT WON") and wait_text.contains("SEMIFINAL"),
-		"waiting panel says the bout was won and the semifinal is still running")
-	_check(wait_text.contains("BRACKET"), "waiting panel keeps showing the bracket after the bout")
+	_check(not NetPlay.match_over and NetPlay.tour_round == 0
+		and bool(MatchRules.bracket_match(NetPlay.bracket, 0, int(host_m["match"])).get("done", false)),
+		"reaching the goal wins the semifinal at once without waiting for the opponent")
+	_check(NetPlay.is_player_eliminated(opp_pid)
+		and not bool((NetPlay.players[opp_pid] as Dictionary).get("finished", false)),
+		"the beaten opponent is eliminated even though they never reported a finish")
+	var wait_text := _overlay_text(game._overlay)
+	_check(wait_text.contains("BOUT WON") and wait_text.contains("SEMIFINAL") and wait_text.contains("BRACKET"),
+		"waiting panel says the bout was won, names the semifinal and shows the bracket")
+	_check(wait_text.contains("RETURN TO LOBBY") and wait_text.contains("LEAVE MATCH"),
+		"waiting panel offers RETURN TO LOBBY and LEAVE MATCH to the host")
 
-	# The other semifinal finishes: a new round starts and reloads the host's run.
+	# The other semifinal is still live: the waiting host watches both boards.
 	var other_m: Dictionary = {}
 	for mi in range(((NetPlay.bracket["rounds"] as Array)[0] as Array).size()):
 		var mm: Dictionary = MatchRules.bracket_match(NetPlay.bracket, 0, mi)
@@ -2235,11 +2289,46 @@ func _test_lan_tournament_screen() -> void:
 			other_m = mm
 	var other_a := NetPlay.bracket_pid(int(other_m.get("a", -1)))
 	var other_b := NetPlay.bracket_pid(int(other_m.get("b", -1)))
-	NetPlay._host_apply_finish(other_a, {"won": false, "lines": 6, "score": 200, "elapsed": 14.0})
+	_check(wait_text.contains("LIVE - SEMIFINAL")
+		and wait_text.contains(NetPlay.player_name_of(other_a))
+		and wait_text.contains(NetPlay.player_name_of(other_b)),
+		"waiting host sees the other live semifinal on the overlay")
+	_check(not wait_text.contains("WATCH ANOTHER MATCH"),
+		"a single live bout needs no watch-another button")
+	var cards := _spectator_cards(game._overlay)
+	_check(cards.size() == 2 and int(cards[0].peer_id) == other_a and int(cards[1].peer_id) == other_b,
+		"the live semifinal is shown as two read-only boards side by side")
+	if cards.size() == 2:
+		_check(str(cards[0]._stats_label.text).contains("waiting for board"),
+			"a spectator board waits for its first snapshot")
+		var cells := PackedByteArray()
+		cells.resize(NetPlay.SPECTATE_CELLS)
+		cells[0] = 3
+		cells[NetPlay.SPECTATE_CELLS - 1] = 7
+		var snap := {
+			"cells": cells, "piece": PackedInt32Array([4, 2, 5, 2, 4, 3, 5, 3]),
+			"piece_color": 5, "lines": 12, "score": 3450, "elapsed": 21.0,
+		}
+		NetPlay._store_spectate(other_a, NetPlay._sanitize_spectate(snap))
+		await _frames(2)
+		_check(int(cards[0]._rev) == NetPlay.spectate_rev
+			and (cards[0]._snapshot.get("cells", PackedByteArray()) as PackedByteArray).size() == NetPlay.SPECTATE_CELLS
+			and int(cards[0]._snapshot.get("lines", 0)) == 12
+			and str(cards[0]._stats_label.text).contains("12/40 lines")
+			and str(cards[0]._stats_label.text).contains("3,450"),
+			"a live board snapshot feeds the spectator card with board, lines and score")
+		_check(int(cards[1]._rev) == NetPlay.spectate_rev
+			and (cards[1]._snapshot as Dictionary).is_empty(),
+			"the other spectator board keeps waiting without its own snapshot")
+
+	# The other semifinal is decided the moment one player reaches the goal:
+	# the beaten player never reports, yet the final starts and reloads the host.
 	NetPlay._host_apply_finish(other_b, {"won": true, "lines": 40, "score": 7000, "elapsed": 44.0})
 	await _frames(2)
 	_check(NetPlay.tour_round == 1 and NetPlay.tournament_round_name() == "FINAL",
-		"the other semifinal decides the finalists")
+		"a goal in the other semifinal decides the finalists without waiting for the opponent")
+	_check(NetPlay.is_player_eliminated(other_a) and NetPlay.is_player_eliminated(opp_pid),
+		"both beaten semifinalists are out")
 	_check(game._lan_reloading and game._lan_ended and not game._overlay.visible,
 		"a playing host reloads the game scene for the final")
 	_check(int(NetPlay.players[1]["lines"]) == 0, "the final starts with fresh stats")
@@ -2262,18 +2351,16 @@ func _test_lan_tournament_screen() -> void:
 	var final_m: Dictionary = NetPlay.tournament_match_for(1)
 	_check(int(final_m.get("opponent", 0)) == other_b, "the final opponent is the other semifinal winner")
 
-	# Host wins the final: the tournament ends with the champion overlay.
+	# Host reaches the goal in the final: the tournament ends at once with the
+	# champion overlay, even though the other finalist never reported.
 	game.lines = 40
 	game.score = 12000
 	game.elapsed = 50.0
 	game._win_game()
 	await _frames(2)
-	_check(game._lan_overlay_kind == "waiting" and not NetPlay.match_over,
-		"the final waits for the second finalist's run")
-	NetPlay._host_apply_finish(other_b, {"won": false, "lines": 11, "score": 800, "elapsed": 30.0})
-	await _frames(2)
 	_check(NetPlay.match_over and NetPlay.champion_id == 1 and NetPlay.local_won,
-		"the host is the LAN tournament champion")
+		"reaching the goal in the final ends the tournament at once")
+	_check(NetPlay.is_player_eliminated(other_b), "the beaten finalist is eliminated without reporting")
 	_check(game._lan_overlay_kind == "final" and game._lan_ended, "the tournament ends on the final overlay")
 	var final_text := _overlay_text(game._overlay)
 	_check(final_text.contains("TOURNAMENT CHAMPION!") and final_text.contains("last player standing"),
@@ -2321,7 +2408,9 @@ func _test_lan_tournament_screen() -> void:
 		else:
 			_check(false, "bye host game screen loaded")
 	else:
-		# The host plays the only live bout: lose it and wait as eliminated.
+		# The host plays the only live bout and is still mid-run when the
+		# opponent reaches the goal: the bout is lost at once, the run stops
+		# and the host waits as eliminated for the final.
 		game = await _spawn_game("champions")
 		if game is GameScreen:
 			await _frames(2)
@@ -2329,24 +2418,115 @@ func _test_lan_tournament_screen() -> void:
 			game.lines = 5
 			game.score = 100
 			game.elapsed = 12.0
-			game._game_over()
-			await _frames(2)
 			var opp2 := int(first_info.get("opponent", 0))
 			NetPlay._host_apply_finish(opp2, {"won": true, "lines": 40, "score": 5000, "elapsed": 40.0})
 			await _frames(2)
 			_check(NetPlay.tour_round == 1 and not NetPlay.is_player_playing(1),
-				"the beaten host is not playing the final")
+				"the opponent's goal ends the bout at once and the beaten host is not playing the final")
+			_check(game.state != "playing",
+				"the beaten host's run is stopped the moment the bout is lost")
 			_check(game._lan_overlay_kind == "waiting" and not game._lan_reloading,
 				"the beaten host waits on the tournament panel instead of reloading")
 			var elim_text := _overlay_text(game._overlay)
 			_check(elim_text.contains("ELIMINATED") and elim_text.contains("Knocked out in the SEMIFINAL"),
 				"eliminated panel explains the knockout")
-			_check(elim_text.contains("BRACKET") and elim_text.contains("LEAVE MATCH"),
-				"eliminated panel shows the bracket and LEAVE MATCH")
+			_check(elim_text.contains("BRACKET") and elim_text.contains("LEAVE MATCH")
+				and elim_text.contains("RETURN TO LOBBY"),
+				"eliminated panel shows the bracket, RETURN TO LOBBY and LEAVE MATCH")
 			game.queue_free()
 			await _frames(2)
 		else:
 			_check(false, "eliminated host game screen loaded")
+	NetPlay.leave(true)
+
+	# --- Mid-round knockout: the host is still playing when the opponent
+	# reaches the goal and the other semifinal is still running. The run must
+	# stop behind the eliminated panel, which watches the surviving bout.
+	_check(NetPlay.host_game("Host", "versus", true), "host opens a 4-player LAN tournament for the mid-round test")
+	for pid in [2, 3, 4]:
+		NetPlay.order.append(pid)
+		NetPlay.players[pid] = NetPlay._new_player(pid, "Guest %d" % pid, true)
+	_check(NetPlay.start_match(), "the mid-round 4-player LAN tournament starts")
+	var mid_m: Dictionary = NetPlay.tournament_match_for(1)
+	game = await _spawn_game("champions")
+	if game is GameScreen:
+		await _frames(2)
+		_check(game.state == "playing" and game._lan_overlay_kind == "",
+			"the host starts the mid-round tournament bout")
+		game.lines = 7
+		game.score = 350
+		game.elapsed = 14.0
+		var opp3 := int(mid_m.get("opponent", 0))
+		NetPlay._host_apply_finish(opp3, {"won": true, "lines": 40, "score": 9000, "elapsed": 41.0})
+		await _frames(2)
+		_check(not NetPlay.match_over and NetPlay.tour_round == 0 and NetPlay.is_player_eliminated(1),
+			"the opponent's goal eliminates the still-playing host mid-round")
+		_check(game.state == "over", "the still-playing host's run stops when the bout is lost")
+		_check(game._lan_overlay_kind == "waiting", "the eliminated host is shown the waiting panel")
+		var mid_text := _overlay_text(game._overlay)
+		_check(mid_text.contains("ELIMINATED")
+			and mid_text.contains("%s won the SEMIFINAL bout." % NetPlay.player_name_of(opp3)),
+			"eliminated panel names the opponent who reached the goal")
+		_check(mid_text.contains("LIVE - SEMIFINAL") and _spectator_cards(game._overlay).size() == 2,
+			"the eliminated host can watch the other live semifinal")
+		_check(mid_text.contains("BRACKET") and mid_text.contains("LEAVE MATCH"),
+			"eliminated host keeps the bracket and LEAVE MATCH")
+		# The surviving semifinal ends: the final starts, the eliminated host
+		# stays on the tournament panel (no reload) and is not playing.
+		var live_mid: Dictionary = {}
+		for mi in range(((NetPlay.bracket["rounds"] as Array)[0] as Array).size()):
+			var mm2: Dictionary = MatchRules.bracket_match(NetPlay.bracket, 0, mi)
+			if not bool(mm2.get("done", false)):
+				live_mid = mm2
+		var mid_a := NetPlay.bracket_pid(int(live_mid.get("a", -1)))
+		var mid_b := NetPlay.bracket_pid(int(live_mid.get("b", -1)))
+		NetPlay._host_apply_finish(mid_b, {"won": true, "lines": 40, "score": 6000, "elapsed": 39.0})
+		await _frames(2)
+		_check(NetPlay.tour_round == 1 and NetPlay.tournament_round_name() == "FINAL"
+			and not NetPlay.is_player_playing(1),
+			"the next round starts without the eliminated host")
+		_check(NetPlay.is_player_eliminated(1) and NetPlay.is_player_eliminated(mid_a)
+			and not NetPlay.is_player_eliminated(opp3) and not NetPlay.is_player_eliminated(mid_b),
+			"the eliminated host and beaten semifinalist stay out while both winners reach the final")
+		_check(not game._lan_reloading and game._lan_overlay_kind == "waiting" and game.state == "over",
+			"the eliminated host is not reloaded into the final")
+		mid_text = _overlay_text(game._overlay)
+		_check(mid_text.contains("ELIMINATED") and mid_text.contains("Knocked out in the SEMIFINAL")
+			and mid_text.contains("LIVE - FINAL"),
+			"the eliminated host waits for the final and can watch it live")
+		game.queue_free()
+		await _frames(2)
+		# Walkover mid-round: the host is still playing when the opponent
+		# leaves; the run is parked as a win and the host waits for the final.
+		NetPlay.leave(true)
+		_check(NetPlay.host_game("Host", "versus", true), "host opens a 4-player LAN tournament for the walkover test")
+		for pid in [2, 3, 4]:
+			NetPlay.order.append(pid)
+			NetPlay.players[pid] = NetPlay._new_player(pid, "Guest %d" % pid, true)
+		_check(NetPlay.start_match(), "the walkover 4-player LAN tournament starts")
+		var walk_m: Dictionary = NetPlay.tournament_match_for(1)
+		game = await _spawn_game("champions")
+		if game is GameScreen:
+			await _frames(2)
+			game.lines = 3
+			game.score = 90
+			game.elapsed = 8.0
+			_check(game.state == "playing", "the host is mid-run before the walkover")
+			var quitter := int(walk_m.get("opponent", 0))
+			NetPlay._host_remove_peer(quitter)
+			await _frames(2)
+			_check(NetPlay.tour_round == 0 and not NetPlay.match_over
+				and not NetPlay.is_player_eliminated(1) and not NetPlay.is_player_playing(1),
+				"the opponent leaving mid-round advances the still-playing host by walkover")
+			_check(game.state == "paused" and game._lan_overlay_kind == "waiting",
+				"the host's walkover run is parked on the waiting panel")
+			var walk_text := _overlay_text(game._overlay)
+			_check(walk_text.contains("BOUT WON") and walk_text.contains("LIVE - SEMIFINAL"),
+				"walkover panel says the bout was won and shows the other live semifinal")
+			game.queue_free()
+			await _frames(2)
+		else:
+			_check(false, "walkover host game screen loaded")
 	NetPlay.leave(true)
 	for m in Branding.MODES:
 		_check(SaveManager.leaderboard_for(m).size() == int(lb_before[m]),
@@ -2355,6 +2535,114 @@ func _test_lan_tournament_screen() -> void:
 		"LAN tournament runs leave lifetime stats untouched")
 	SaveManager.data = snapshot
 	SaveManager.save()
+
+
+# -------------------------------------------------------- LAN host controls
+
+## Host pause/waiting panels never close the LAN session by accident: leaving
+## asks first and offers returning everyone to the lobby, which keeps every
+## player connected so a late player can still join.
+func _test_lan_host_controls() -> void:
+	print("\n[LAN host controls]")
+	SaveManager.set_setting("touch_controls", "keyboard")
+	NetPlay.leave(true)
+	PartyManager.clear()
+	_check(NetPlay.host_game("Host", "versus", false), "host opens a LAN race for the controls test")
+	for pid in [2, 3]:
+		NetPlay.order.append(pid)
+		NetPlay.players[pid] = NetPlay._new_player(pid, "Guest %d" % pid, true)
+	_check(NetPlay.start_match(), "LAN race starts for the controls test")
+	var game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "LAN host controls game screen loaded")
+		NetPlay.leave(true)
+		return
+	await _frames(2)
+
+	# Pause menu: RETURN TO LOBBY is offered and LEAVE MATCH asks first.
+	game._toggle_pause()
+	await _frames(2)
+	var text := _overlay_text(game._overlay)
+	_check(game.state == "paused" and text.contains("RESUME") and text.contains("RETURN TO LOBBY")
+		and text.contains("LEAVE MATCH"),
+		"host pause menu offers RESUME, RETURN TO LOBBY and LEAVE MATCH")
+	_check(_press_overlay_button(game._overlay, "LEAVE MATCH"), "host pause menu LEAVE MATCH can be pressed")
+	await _frames(1)
+	text = _overlay_text(game._overlay)
+	_check(game._lan_overlay_kind == "confirm" and text.contains("LEAVE THE LAN GAME?")
+		and text.contains("closes the LAN game") and text.contains("RETURN TO LOBBY")
+		and text.contains("LEAVE & CLOSE LAN GAME") and text.contains("CANCEL"),
+		"host LEAVE MATCH asks first and offers returning everyone to the lobby")
+	_check(NetPlay.session_active and NetPlay.match_running,
+		"opening the host confirmation changes nothing yet")
+	_check(_press_overlay_button(game._overlay, "CANCEL"), "host leave confirmation has CANCEL")
+	await _frames(1)
+	text = _overlay_text(game._overlay)
+	_check(game._lan_overlay_kind == "" and game.state == "paused"
+		and text.contains("RESUME") and text.contains("LEAVE MATCH"),
+		"CANCEL on the host leave confirmation returns to the pause menu")
+
+	# RETURN TO LOBBY confirmation keeps the session when accepted.
+	_check(_press_overlay_button(game._overlay, "RETURN TO LOBBY"), "pause menu has RETURN TO LOBBY")
+	await _frames(1)
+	text = _overlay_text(game._overlay)
+	_check(text.contains("RETURN EVERYONE TO THE LOBBY?") and text.contains("keeps all players connected")
+		and not text.contains("LEAVE & CLOSE LAN GAME") and text.contains("CANCEL"),
+		"RETURN TO LOBBY explains it keeps players connected and asks first")
+	_check(_press_overlay_button(game._overlay, "CANCEL"), "return-to-lobby confirmation has CANCEL")
+	await _frames(1)
+	_check(game._lan_overlay_kind == "" and _overlay_text(game._overlay).contains("RESUME"),
+		"CANCEL returns to the pause menu from the lobby confirmation")
+	_press_overlay_button(game._overlay, "RETURN TO LOBBY")
+	await _frames(1)
+	_press_overlay_button(game._overlay, "RETURN TO LOBBY")
+	await _frames(2)
+	_check(NetPlay.session_active and not NetPlay.match_running and not NetPlay.match_over
+		and NetPlay.players.size() == 3 and game._lan_ended and not game._overlay.visible,
+		"confirming RETURN TO LOBBY keeps the session and all players, ends the match and clears the overlay")
+	game.queue_free()
+	await _frames(2)
+
+	# Waiting panel after the host tops out: both buttons ask before acting.
+	_check(NetPlay.start_match(), "host can start another race from the kept lobby")
+	game = await _spawn_game("champions")
+	if not game is GameScreen:
+		_check(false, "LAN waiting-panel host screen loaded")
+		NetPlay.leave(true)
+		return
+	await _frames(2)
+	game.lines = 7
+	game.score = 350
+	game.elapsed = 18.0
+	game._game_over()
+	await _frames(2)
+	text = _overlay_text(game._overlay)
+	_check(game._lan_overlay_kind == "waiting" and game.state == "over"
+		and text.contains("TOPPED OUT") and text.contains("RETURN TO LOBBY") and text.contains("LEAVE MATCH"),
+		"host waiting panel after topping out offers RETURN TO LOBBY and LEAVE MATCH")
+	_press_overlay_button(game._overlay, "LEAVE MATCH")
+	await _frames(1)
+	text = _overlay_text(game._overlay)
+	_check(game._lan_overlay_kind == "confirm" and text.contains("LEAVE THE LAN GAME?")
+		and text.contains("LEAVE & CLOSE LAN GAME"), "host LEAVE MATCH on the waiting panel asks first too")
+	_press_overlay_button(game._overlay, "CANCEL")
+	await _frames(1)
+	text = _overlay_text(game._overlay)
+	_check(game._lan_overlay_kind == "waiting" and text.contains("TOPPED OUT")
+		and text.contains("RETURN TO LOBBY"), "CANCEL restores the waiting panel")
+	_press_overlay_button(game._overlay, "RETURN TO LOBBY")
+	await _frames(1)
+	text = _overlay_text(game._overlay)
+	_check(game._lan_overlay_kind == "confirm" and text.contains("RETURN EVERYONE TO THE LOBBY?"),
+		"waiting panel RETURN TO LOBBY opens its confirmation")
+	_press_overlay_button(game._overlay, "RETURN TO LOBBY")
+	await _frames(2)
+	_check(NetPlay.session_active and not NetPlay.match_running and NetPlay.players.size() == 3
+		and int(NetPlay.players[1]["lines"]) == 0 and game._lan_ended and not game._overlay.visible,
+		"returns to the lobby with a clean roster for the next match or a late player")
+	game.queue_free()
+	await _frames(2)
+	NetPlay.leave(true)
 
 
 # -------------------------------------------------------- multiplayer lobby

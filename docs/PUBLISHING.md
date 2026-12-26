@@ -133,8 +133,8 @@ The script builds release exports, produces these assets with the exact names
 the in-game updater expects, and writes `SHA256SUMS.txt`:
 
 ```text
-blockblockgo-1.4.2-windows.zip
-blockblockgo-1.4.2-android.apk
+blockblockgo-1.4.3-windows.zip
+blockblockgo-1.4.3-android.apk
 SHA256SUMS.txt
 ```
 
@@ -157,21 +157,21 @@ With GitHub CLI signed in (`gh auth login`):
 
 ```powershell
 git push -u origin main
-git push origin v1.4.2
-gh release create v1.4.2 build\release\* --title "blockblockgo v1.4.2" --notes-file RELEASE_NOTES.md
+git push origin v1.4.3
+gh release create v1.4.3 build\release\* --title "blockblockgo v1.4.3" --notes-file RELEASE_NOTES.md
 ```
 
 Without GitHub CLI, push from a terminal or GitHub Desktop, then use the
 website:
 
-1. Push the `main` branch and the `v1.4.2` tag.
+1. Push the `main` branch and the `v1.4.3` tag.
 2. Open <https://github.com/trexcorcoran-design/blockblock-go/releases/new>.
-3. Pick the existing `v1.4.2` tag, set the title to `blockblockgo v1.4.2` and
+3. Pick the existing `v1.4.3` tag, set the title to `blockblockgo v1.4.3` and
    paste `RELEASE_NOTES.md` into the description.
-4. Attach `blockblockgo-1.4.2-windows.zip`, `blockblockgo-1.4.2-android.apk` and
+4. Attach `blockblockgo-1.4.3-windows.zip`, `blockblockgo-1.4.3-android.apk` and
    `SHA256SUMS.txt` from `build\release\`, then click **Publish release**.
 
-- Use a plain semantic version tag (`v1.4.2`), following the versioning rule
+- Use a plain semantic version tag (`v1.4.3`), following the versioning rule
   above.
 - Do not mark the release as a pre-release if it should be offered as an
   update; the checker reads `/releases/latest`.
@@ -246,7 +246,7 @@ git checkout --orphan gh-pages
 git rm -rf .
 Copy-Item ..\tetris--champions-edition\build\web\* . -Recurse -Force
 git add -A
-git commit -m "blockblockgo web v1.4.2"
+git commit -m "blockblockgo web v1.4.3"
 git push origin gh-pages
 Pop-Location
 git worktree remove $pages --force
@@ -355,11 +355,11 @@ The packaged exe accepts two local test arguments after `--`:
 
 ```powershell
 # Offer a local zip as the "available update" (the dialog still waits for UPDATE NOW)
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.2-windows.zip
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.3-windows.zip
 
 # Also press UPDATE NOW automatically, then watch the game close, replace
 # itself with the zip's exe and reopen.
-.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.2-windows.zip --update-test-auto
+.\blockblockgo.exe -- --update-test-zip=C:\path\to\blockblockgo-1.4.3-windows.zip --update-test-auto
 ```
 
 Use a copy of the exe in a scratch folder for this, never the copy you care

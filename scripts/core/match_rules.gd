@@ -3,23 +3,34 @@ extends RefCounted
 
 ## Pure rules shared by Pass & Play, Tournament and LAN multiplayer.
 ##
-## Multiplayer bouts are races to `GOAL` lines. Line clears never send garbage
-## to another player: there is no attack packet and no garbage field in the
-## match state. Power-Up is a multiplayer-only mode: every line clear grants the
-## next power-up in a rotating set (see Powerups).
+## Multiplayer bouts are races to a line goal: 40 lines by default, or any
+## value a host picks from `GOALS` (20, 25, 30, 35, 40 or 50). Topping out means
+## losing: a topped-out player can never win a race or a bout. Line clears never
+## send garbage to another player: there is no attack packet and no garbage
+## field in the match state. Power-Up is a multiplayer-only mode: every line
+## clear grants the next power-up in a rotating set (see Powerups).
 ##
 ## TOURNAMENT is single elimination for 2–8 players: a random draw fills a
 ## power-of-two bracket, players left over when the count is not 2/4/8 receive
 ## a first-round bye, and every match is a 1v1 bout (two runs in Pass & Play,
-## two devices in LAN). Winners advance round by round until one champion is
-## left. All bracket state is plain dictionaries so it can be copied for the
-## UI and sent over RPC.
+## two devices in LAN). Topping out loses the bout at once; reaching the goal
+## wins it (two goal runs go to the faster time). Winners advance round by
+## round until one champion is left. All bracket state is plain dictionaries
+## so it can be copied for the UI and sent over RPC.
 
 const GOAL := 40
+## The line goals a host can choose from (20, 25, 30, 35, 40 or 50).
+const GOALS: Array[int] = [20, 25, 30, 35, 40, 50]
 const MIN_PLAYERS := 2
 const MAX_PLAYERS := 8
 const MAX_NAME_LENGTH := 16
 const MODES: Array[String] = ["versus", "powerup"]
+
+
+## Returns `value` when it is one of the selectable line goals, otherwise the
+## default 40-line goal.
+static func clean_goal(value: int) -> int:
+	return value if value in GOALS else GOAL
 
 
 static func clean_name(raw: String, fallback: String = "PLAYER") -> String:
@@ -36,45 +47,40 @@ static func mode_title(mode: String) -> String:
 	return "VERSUS"
 
 
-static func mode_rules(mode: String) -> String:
+static func mode_rules(mode: String, goal: int = GOAL) -> String:
+	var target := clean_goal(goal)
 	if mode == "powerup":
-		return "First to %d lines. Every line clear grants the next power-up in a rotating set — " \
-			% GOAL + "each one grows stronger as your cleared-line total rises. No garbage is ever sent."
-	return "First to %d lines. Pure stack speed — line clears never send garbage to anyone." % GOAL
+		return "First to %d lines — top out and you lose. Every line clear grants the next power-up in a rotating set — " \
+			% target + "each one grows stronger as your cleared-line total rises. No garbage is ever sent."
+	return "First to %d lines — top out and you lose. Pure stack speed: line clears never send garbage to anyone." % target
 
 
-static func tournament_rules(mode: String) -> String:
+static func tournament_rules(mode: String, goal: int = GOAL) -> String:
+	var target := clean_goal(goal)
 	return ("Single-elimination knockout for %d–%d players: random draw, 1v1 races to %d lines, " \
-		+ "first-round byes when the count is not 2, 4 or 8. Winners advance until one champion is left. ") \
-		% [MIN_PLAYERS, MAX_PLAYERS, GOAL] + mode_rules(mode)
+		+ "first-round byes when the count is not 2, 4 or 8. Top out and you lose the bout at once. Winners advance until one champion is left. ") \
+		% [MIN_PLAYERS, MAX_PLAYERS, target] + mode_rules(mode, target)
 
 
 # ------------------------------------------------------------------ tournament
 
 ## Decides a 1v1 bout from two recorded runs. Returns 0 when the first run's
-## player advances and 1 when the second run's player advances.
-## Rules: reaching the goal beats topping out; two goal runs go to the faster
-## time; two unfinished runs go to more lines, then higher score, then faster
-## time; a dead heat goes to the first-listed player.
+## player advances, 1 when the second run's player advances, or -1 when
+## nobody does (both players topped out).
+## Rules: topping out loses, so a goal run beats a top-out from either slot;
+## two goal runs go to the faster time, and a dead heat goes to the
+## first-listed player; two topped-out runs have no winner.
 static func bout_winner(first: Dictionary, second: Dictionary) -> int:
 	var aw := bool(first.get("won", false))
 	var bw := bool(second.get("won", false))
-	if aw != bw:
-		return 0 if aw else 1
+	if aw and not bw:
+		return 0
+	if bw and not aw:
+		return 1
+	if not aw and not bw:
+		return -1
 	var ae := float(first.get("elapsed", 0.0))
 	var be := float(second.get("elapsed", 0.0))
-	if aw and bw:
-		if ae != be:
-			return 0 if ae < be else 1
-		return 0
-	var al := int(first.get("lines", 0))
-	var bl := int(second.get("lines", 0))
-	if al != bl:
-		return 0 if al > bl else 1
-	var asc := int(first.get("score", 0))
-	var bsc := int(second.get("score", 0))
-	if asc != bsc:
-		return 0 if asc > bsc else 1
 	if ae != be:
 		return 0 if ae < be else 1
 	return 0
@@ -382,25 +388,31 @@ static func bracket_lines(bracket: Dictionary, names: Array) -> Array[String]:
 	return lines
 
 
-## Ranks players for a finished match or a Pass & Play party.
-## Entry keys: id, name, lines, score, elapsed, won, eliminated (optional).
-## Returns a new array, best first, with a 1-based "rank" added.
+## Ranks players for a finished match or a Pass & Play party. Topping out
+## means losing: entries that reached the goal (or won the match) always rank
+## above topped-out entries, and a player who is still running ranks above one
+## who already topped out. Unplayed turns ("pending") always sit at the bottom.
+## Entry keys: id, name, lines, score, elapsed, won, eliminated (optional),
+## pending (optional). Returns a new array, best first, with a 1-based "rank".
 static func rank_entries(entries: Array) -> Array:
 	var decorated: Array = []
 	for index in range(entries.size()):
 		var entry: Dictionary = (entries[index] as Dictionary).duplicate(true)
 		entry["_order"] = index
+		entry["_group"] = _rank_group(entry)
 		decorated.append(entry)
 	decorated.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		var aw := bool(a.get("won", false))
-		var bw := bool(b.get("won", false))
-		if aw != bw:
-			return aw
-		if aw:
-			var at := int(a.get("elapsed", 0))
-			var bt := int(b.get("elapsed", 0))
-			if at != bt:
-				return at < bt
+		var ag := int(a.get("_group", 2))
+		var bg := int(b.get("_group", 2))
+		if ag != bg:
+			return ag < bg
+		if ag == 0:
+			var at0 := int(a.get("elapsed", 0))
+			var bt0 := int(b.get("elapsed", 0))
+			if at0 != bt0:
+				return at0 < bt0
+		if ag == 3:
+			return int(a.get("_order", 0)) < int(b.get("_order", 0))
 		var al := int(a.get("lines", 0))
 		var bl := int(b.get("lines", 0))
 		if al != bl:
@@ -418,4 +430,17 @@ static func rank_entries(entries: Array) -> Array:
 	for i in range(decorated.size()):
 		decorated[i]["rank"] = i + 1
 		decorated[i].erase("_order")
+		decorated[i].erase("_group")
 	return decorated
+
+
+## Ranking bucket for one entry: 0 = reached the goal / won the match,
+## 1 = still running, 2 = topped out (lost), 3 = turn not played yet.
+static func _rank_group(entry: Dictionary) -> int:
+	if bool(entry.get("won", false)):
+		return 0
+	if bool(entry.get("pending", false)):
+		return 3
+	if entry.has("eliminated"):
+		return 2 if bool(entry.get("eliminated", false)) else 1
+	return 2

@@ -4,23 +4,27 @@ extends Screen
 ##
 ## PASS & PLAY — one device, players take turns. Works everywhere, including
 ## the browser build. Each turn is a fresh run against the same line goal
-## (MatchRules.GOAL) and the same seeded piece sequence.
+## (40 lines by default, or the chosen 20/25/30/35/40/50) and the same seeded
+## piece sequence. Topping out loses.
 ##
 ## LAN — native Windows / Android builds on the same Wi-Fi: one player hosts,
 ## the others join by address or by picking a discovered lobby. Hidden in the
-## browser because browsers cannot open raw sockets.
+## browser because browsers cannot open raw sockets. The host also picks the
+## line goal for the lobby, and every client follows it.
 ##
-## Two formats: RACE (all-play — first to the line goal wins) and TOURNAMENT
-## (single-elimination knockout: random draw, 1v1 bouts, first-round byes for
-## odd counts, winners advance until one champion remains). Power-Up is only
-## played in multiplayer. No garbage is ever sent, and multiplayer results stay
-## out of the local leaderboard, statistics and milestones.
+## Two formats: RACE (all-play — first to the line goal wins, topping out
+## loses) and TOURNAMENT (single-elimination knockout: random draw, 1v1 bouts,
+## first-round byes for odd counts, topping out loses the bout at once, winners
+## advance until one champion remains). Power-Up is only played in multiplayer.
+## No garbage is ever sent, and multiplayer results stay out of the local
+## leaderboard, statistics and milestones.
 
 const GAME_SCENE := "res://scenes/game.tscn"
 
 var _tab := "pass"
 var _match_mode := "versus"
 var _tournament_mode := false
+var _goal := MatchRules.GOAL
 var _party_count := 2
 var _party_names: Array[String] = ["", "", "", "", "", "", "", ""]
 var _names_loaded := false
@@ -28,6 +32,7 @@ var _names_loaded := false
 var _tab_bar: HBoxContainer
 var _body: VBoxContainer
 var _mode_rules_label: Label
+var _sub_label: Label
 
 var _lan_name := ""
 var _lan_ip := ""
@@ -51,6 +56,7 @@ func _ready() -> void:
 		_tab = "lan"
 		_match_mode = NetPlay.match_mode
 		_tournament_mode = NetPlay.tournament
+		_goal = NetPlay.goal
 	NetPlay.lobby_changed.connect(_on_lobby_changed)
 	NetPlay.match_started.connect(_on_match_started)
 	NetPlay.notice.connect(_on_notice)
@@ -88,12 +94,12 @@ func _build_content() -> void:
 	var heading := Ui.title("MULTIPLAYER", 40)
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	head_row.add_child(heading)
-	var sub := Ui.label(
-		"2–8 players · first to %d lines · no garbage attacks" % MatchRules.GOAL, 15, Ui.MUTED)
-	sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	sub.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	head_row.add_child(sub)
+	_sub_label = Ui.label("", 15, Ui.MUTED)
+	_sub_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_sub_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	head_row.add_child(_sub_label)
+	_refresh_subtitle()
 
 	_tab_bar = Ui.hbox(8)
 	content.add_child(_tab_bar)
@@ -213,10 +219,41 @@ func _set_match_format(tournament_play: bool) -> void:
 	_build_tab()
 
 
+func _refresh_subtitle() -> void:
+	if _sub_label != null and is_instance_valid(_sub_label):
+		_sub_label.text = "2–8 players · first to %d lines · no garbage attacks" % _goal
+
+
+## Chooses how many lines it takes to win (20, 25, 30, 35, 40 or 50). In a LAN
+## lobby the host owns the goal and every client follows it.
+func _set_goal(next: int) -> void:
+	next = MatchRules.clean_goal(next)
+	if next == _goal:
+		return
+	_goal = next
+	_refresh_subtitle()
+	if NetPlay.is_host and NetPlay.session_active:
+		NetPlay.goal = next
+		NetPlay._host_lobby_changed()
+		return
+	_build_tab()
+
+
+## One button per selectable line goal, highlighting the current choice.
+func _goal_buttons_row(button_width: int, button_height: int) -> HBoxContainer:
+	var row := Ui.hbox(5)
+	for g in MatchRules.GOALS:
+		var gb := Ui.button(str(g), 16, _goal == g, button_width)
+		gb.custom_minimum_size = Vector2(button_width, button_height)
+		gb.pressed.connect(_set_goal.bind(g))
+		row.add_child(gb)
+	return row
+
+
 func _format_rules_text() -> String:
 	if _tournament_mode:
-		return MatchRules.tournament_rules(_match_mode)
-	return MatchRules.mode_rules(_match_mode)
+		return MatchRules.tournament_rules(_match_mode, _goal)
+	return MatchRules.mode_rules(_match_mode, _goal)
 
 
 # ------------------------------------------------------------ Pass & Play
@@ -236,8 +273,8 @@ func _build_pass_panel() -> void:
 
 	box.add_child(Ui.section("PASS & PLAY — ONE DEVICE, TAKE TURNS", 14))
 	var intro := Ui.wrapped(
-		"One device, take turns. Race for the most lines, or enter a knockout bracket where "
-		+ "winners advance until one champion is left.", 13, Ui.MUTED)
+		"One device, take turns. Race to the line goal, or enter a knockout bracket until one champion is left.",
+		13, Ui.MUTED)
 	intro.custom_minimum_size = Vector2(960, 0)
 	box.add_child(intro)
 
@@ -282,6 +319,14 @@ func _build_pass_panel() -> void:
 		count_btn.custom_minimum_size = Vector2(54, 40)
 		count_btn.pressed.connect(_set_party_count.bind(n))
 		count_row.add_child(count_btn)
+
+	# Line goal: how many lines it takes to win this party's runs.
+	var goal_line := Ui.hbox(10)
+	box.add_child(goal_line)
+	var goal_tag := Ui.section("LINES TO WIN", 12)
+	goal_tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	goal_line.add_child(goal_tag)
+	goal_line.add_child(_goal_buttons_row(80, 40))
 
 	_mode_rules_label = Ui.wrapped(_format_rules_text(), 13, Ui.ACCENT)
 	_mode_rules_label.custom_minimum_size = Vector2(960, 0)
@@ -333,7 +378,7 @@ func _start_party() -> void:
 	NetPlay.stop_listening()
 	if NetPlay.session_active:
 		NetPlay.leave()
-	PartyManager.start_party(_match_mode, MatchRules.GOAL, names, _tournament_mode)
+	PartyManager.start_party(_match_mode, _goal, names, _tournament_mode)
 	get_tree().change_scene_to_file(GAME_SCENE)
 
 
@@ -357,8 +402,7 @@ func _build_lan_panel() -> void:
 	var note := Ui.wrapped(
 		"Windows and Android apps on the same Wi-Fi can play together — up to %d players. One player hosts, the others join "
 		% MatchRules.MAX_PLAYERS
-		+ "with the host's address or by picking the lobby from the list. Race to %d lines or run a knockout tournament; "
-		% MatchRules.GOAL
+		+ "with the host's address or by picking the lobby from the list. Race to 20–50 lines or run a knockout tournament; "
 		+ "line clears never send garbage. (Browsers cannot open LAN sockets — use Pass & Play in the browser.)", 13, Ui.MUTED)
 	note.custom_minimum_size = Vector2(960, 0)
 	_body.add_child(note)
@@ -400,6 +444,8 @@ func _build_lan_panel() -> void:
 	tour_btn.custom_minimum_size = Vector2(160, 40)
 	tour_btn.pressed.connect(_set_match_format.bind(true))
 	fmt_row.add_child(tour_btn)
+	hb.add_child(Ui.label("LINES TO WIN", 12, Ui.MUTED))
+	hb.add_child(_goal_buttons_row(50, 40))
 	var mode_help := Ui.wrapped(_format_rules_text(), 12, Ui.MUTED)
 	mode_help.custom_minimum_size = Vector2(360, 0)
 	hb.add_child(mode_help)
@@ -441,7 +487,7 @@ func _host_lan() -> void:
 	PartyManager.clear()
 	NetPlay.stop_listening()
 	_notice_text = ""
-	if NetPlay.host_game(_lan_name, _match_mode, _tournament_mode):
+	if NetPlay.host_game(_lan_name, _match_mode, _tournament_mode, _goal):
 		var addr := NetPlay.local_address()
 		if addr.is_empty():
 			_notice_text = "Lobby open — waiting for players on your Wi-Fi."
@@ -504,9 +550,9 @@ func _build_lan_connected() -> void:
 	if not hosting:
 		box.add_child(Ui.label("Host: %s" % NetPlay.host_address, 14, Ui.MUTED))
 	var intro := Ui.wrapped(
-		"First to %d lines, no garbage attacks, same seeded piece sequence for everyone. "
+		"First to %d lines — top out and you lose. No garbage attacks, same seeded piece sequence for everyone. "
 		% NetPlay.goal
-		+ "The host picks the mode and format, then starts once every player is ready.", 13, Ui.MUTED)
+		+ "The host picks the mode, format and line goal, then starts once every player is ready.", 13, Ui.MUTED)
 	intro.custom_minimum_size = Vector2(920, 0)
 	box.add_child(intro)
 
@@ -537,13 +583,20 @@ func _build_lan_connected() -> void:
 		tour_btn.custom_minimum_size = Vector2(170, 42)
 		tour_btn.pressed.connect(_set_match_format.bind(true))
 		mode_row.add_child(tour_btn)
+		var goal_row := Ui.hbox(8)
+		box.add_child(goal_row)
+		var goal_tag := Ui.section("LINES TO WIN", 12)
+		goal_tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		goal_row.add_child(goal_tag)
+		goal_row.add_child(_goal_buttons_row(64, 42))
 		var rules := Ui.wrapped(_format_rules_text(), 12, Ui.MUTED)
 		rules.custom_minimum_size = Vector2(920, 0)
 		box.add_child(rules)
 	else:
-		box.add_child(Ui.label("Mode: %s  ·  Format: %s (chosen by the host)" % [
+		box.add_child(Ui.label("Mode: %s  ·  Format: %s  ·  Goal: %d lines (chosen by the host)" % [
 			MatchRules.mode_title(NetPlay.match_mode),
-			"Tournament" if NetPlay.tournament else "Race"], 14, Ui.ACCENT))
+			"Tournament" if NetPlay.tournament else "Race",
+			NetPlay.goal], 14, Ui.ACCENT))
 
 	var roster := VBoxContainer.new()
 	roster.add_theme_constant_override("separation", 5)
@@ -631,6 +684,8 @@ func _on_lobby_changed() -> void:
 	if NetPlay.session_active:
 		_match_mode = NetPlay.match_mode
 		_tournament_mode = NetPlay.tournament
+		_goal = NetPlay.goal
+		_refresh_subtitle()
 	if _tab == "lan" and is_inside_tree() and _body != null and is_instance_valid(_body):
 		_build_tab()
 

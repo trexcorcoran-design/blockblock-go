@@ -1,52 +1,43 @@
-# blockblockgo v1.4.3
+# blockblockgo v1.4.4
 
-LAN multiplayer reliability and tournament fixes.
+Topping out now loses, and every multiplayer match can pick its line goal.
 
-## Fixed
+## Changed
 
-- **LAN tournaments no longer stall when a bout is decided.** Before, a bout
-  only advanced after *both* players had finished their run, so when one
-  player reached the 40-line goal the other could keep playing and the winner
-  waited indefinitely. Now the first player to reach the goal wins the bout at
-  once: the opponent's run stops immediately, the loser sees the eliminated
-  panel, the winner advances, and the next round (or the final result) starts
-  without waiting for the beaten player to report. If both players top out,
-  lines, score and time decide the bout as before, and a player who leaves
-  hands the bout to the opponent by walkover.
-- **Waiting and eliminated players can watch the live bouts.** The tournament
-  waiting panel now shows the two live boards side by side with each player's
-  lines and score, and a **WATCH ANOTHER MATCH** button cycles through the other
-  bouts in the round when more than one is running. When the local player is
-  beaten mid-run, their board stops at once and the eliminated panel opens
-  with the live view for the rest of the round.
-
-## LAN stability
-
-- **Devices stay awake during a LAN session.** The host and every player keep
-  their screen and system on from the lobby through the match and standings,
-  so a laptop or phone no longer falls asleep in the middle of a LAN game.
-- **Long pauses no longer drop players.** The LAN peer timeout is tuned so a
-  silent host or guest survives far longer stalls (a slow moment or a brief
-  Wi-Fi hiccup) before being disconnected, while a peer that is really gone is
-  still removed.
-- **The host stays in control of the match.** The host's pause menu and
-  waiting panels offer **RETURN TO LOBBY**, which brings everyone back to the
-  LAN lobby while keeping them connected so a late player can still join, and
-  **LEAVE MATCH** now asks first, offering **RETURN TO LOBBY** or **LEAVE &
-  CLOSE LAN GAME**.
-- **Clearer LAN messages.** When the host closes the lobby on purpose, guests
-  are told so instead of seeing a generic disconnect. If the host's device
-  really drops, the message explains that the host may have quit or left the
-  Wi-Fi, and an unreachable host or an already-started match get plain-language
-  explanations.
+- **Topping out means losing.** In every multiplayer format — Pass & Play
+  Race and Tournament, and LAN Race and Tournament — a topped-out run can
+  never win. If a player tops out in a LAN Race, they are out and the last
+  player still running wins at once; if everyone tops out, the match ends with
+  no winner. In a Tournament, topping out loses the bout immediately: the
+  opponent advances right away (even before finishing their own run), a
+  first-leg top-out in Pass & Play hands the bout over without a second run,
+  and if both players top out the bout has no winner; a final with no winner
+  crowns no champion. Lines and score no longer decide anything when a run
+  ended on a top-out.
+- **Choose how many lines you need to win.** Pass & Play and the LAN host
+  lobby (both the host setup card and the connected host lobby) now offer
+  **20, 25, 30, 35, 40 or 50 lines**, with 40 still the default. The host's
+  choice is carried into the lobby, sent to every connected player, used by
+  the match itself, shown in the rules text, handoff cards and announcements,
+  and kept when returning to the lobby for a rematch. LAN guests see the
+  host's line goal and cannot change it.
+- **Clearer no-winner results.** A party, LAN race or tournament where
+  everyone topped out now says **NO WINNER** / **NO CHAMPION** instead of
+  awarding the win to whoever had more lines. The pass-through row for a
+  skipped second run reads "(opponent topped out)", and the Credits screen
+  describes the new rules.
 
 ## Notes
 
-- Everything from v1.4.2 is included: the update checker proxy and fallback
-  fixes and plain-language network errors, plus v1.4.1's Impossible Edition
-  fix and v1.4.0's Tournament mode, 2–8 player multiplayer and Power-Up as a
-  multiplayer mode.
-- The browser build stays Pass & Play only and is updated to v1.4.3 on the
+- Everything from v1.4.3 is included: the LAN tournament and stability fixes,
+  the live view for waiting and eliminated players, keep-awake and return-to-
+  lobby controls, and the proxy/network error fixes from v1.4.2 and earlier.
+- Multiplayer stays 2–8 players, pure stacking with no garbage attacks, and
+  never touches local leaderboards, stats or milestones. LAN still uses ENet
+  on port 47800 and UDP broadcast discovery on port 47801 with no accounts or
+  internet play.
+- The browser build stays Pass & Play only (Race and Tournament, now with the
+  selectable line goal and top-out-loses rules) and is updated to v1.4.4 on the
   website below.
 
 **https://trexcorcoran-design.github.io/blockblock-go/** — reload the page to

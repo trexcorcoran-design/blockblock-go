@@ -10,17 +10,21 @@ extends Node
 ##    progress (lines, score, elapsed) and the final result to the host, which
 ##    relays it. There is no garbage/attack packet: line clears can never touch
 ##    another player's board.
-##  * ALL-PLAY RACE — the first player to reach the line goal wins. A player who
-##    tops out is eliminated; if only one player is left, that player wins.
+##  * ALL-PLAY RACE — the first player to reach the line goal wins. Topping out
+##    means losing: a topped-out player is eliminated; if only one player is
+##    left running, that player wins, and if nobody reaches the goal and nobody
+##    is left running there is no winner.
 ##  * TOURNAMENT — the host draws a single-elimination bracket
 ##    (MatchRules.build_bracket) with random seeding and first-round byes for
 ##    odd counts. Every round pairs players into 1v1 bouts that run at the same
 ##    time on each pair's devices; everyone else waits on the round overlay.
 ##    Reaching the line goal wins a bout at once (the opponent is eliminated
-##    even if still playing); if both top out, more lines, then score, then
-##    faster time decides. The host advances winners, starts the next round and
-##    ends the tournament when one champion remains. Waiting and eliminated
-##    players can watch the live bout through small board snapshots.
+##    even if still playing). Topping out loses the bout at once too: the
+##    opponent advances even if still mid-run, and if both players have topped
+##    out the bout is closed with nobody advancing. The host advances winners,
+##    starts the next round and ends the tournament when one champion remains.
+##    Waiting and eliminated players can watch the live bout through small
+##    board snapshots.
 ##  * Hosts advertise the lobby over UDP broadcast so nearby devices can find
 ##    each other without typing an address (DISCOVERY_PORT).
 ##
@@ -189,6 +193,10 @@ func _clean_mode(value: String) -> String:
 	return value if value in MatchRules.MODES else "versus"
 
 
+func _clean_goal(value: int) -> int:
+	return MatchRules.clean_goal(value)
+
+
 func _reset_match_state() -> void:
 	match_running = false
 	match_over = false
@@ -213,6 +221,7 @@ func _reset_session() -> void:
 	players = {}
 	order = []
 	_pending_name = ""
+	goal = MatchRules.GOAL
 	_reset_match_state()
 
 
@@ -242,7 +251,8 @@ func _tune_peer(id: int) -> void:
 
 # ------------------------------------------------------------------- lobby
 
-func host_game(pname: String, mode_id: String = "versus", tournament_mode := false) -> bool:
+func host_game(pname: String, mode_id: String = "versus", tournament_mode := false,
+		match_goal: int = MatchRules.GOAL) -> bool:
 	if not lan_available():
 		notice.emit("LAN play is only available in the Windows and Android apps.", true)
 		return false
@@ -260,7 +270,7 @@ func host_game(pname: String, mode_id: String = "versus", tournament_mode := fal
 	_set_keep_awake(true)
 	host_address = ""
 	match_mode = _clean_mode(mode_id)
-	goal = MatchRules.GOAL
+	goal = _clean_goal(match_goal)
 	seed_value = (randi() & 0x7fffffff) | 1
 	_reset_match_state()
 	tournament = tournament_mode
@@ -348,8 +358,8 @@ func start_match() -> bool:
 func return_to_lobby() -> void:
 	if not is_host or not session_active:
 		return
-	# The host's chosen format (race / tournament) survives going back to the
-	# lobby; everything about the finished bracket is dropped.
+	# The host's chosen format (race / tournament) and line goal survive going
+	# back to the lobby; everything about the finished bracket is dropped.
 	var keep_tournament := tournament
 	_reset_match_state()
 	tournament = keep_tournament
@@ -441,7 +451,8 @@ func _tick_retiring_peers(delta: float) -> void:
 
 func _lobby_state() -> Dictionary:
 	return {"order": order.duplicate(), "players": players.duplicate(true),
-		"running": match_running, "mode": match_mode, "tournament": tournament}
+		"running": match_running, "mode": match_mode, "tournament": tournament,
+		"goal": goal}
 
 
 ## Why the host is closing the session, phrased for the other players' screens.
@@ -456,6 +467,8 @@ func _apply_lobby_state(state: Dictionary) -> void:
 		match_mode = _clean_mode(str(state["mode"]))
 	if state.has("tournament"):
 		tournament = bool(state["tournament"])
+	if state.has("goal"):
+		goal = _clean_goal(int(state["goal"]))
 	order = []
 	for value in state.get("order", []):
 		order.append(int(value))
@@ -633,7 +646,7 @@ func _cli_start(mode_id: String, match_goal: int, match_seed: int, match_order: 
 	if is_host or not session_active:
 		return
 	match_mode = _clean_mode(mode_id)
-	goal = match_goal if match_goal > 0 else MatchRules.GOAL
+	goal = _clean_goal(match_goal)
 	seed_value = match_seed
 	order = []
 	for value in match_order:
@@ -871,7 +884,7 @@ func _host_apply_finish(id: int, result: Dictionary) -> void:
 		return
 	if tournament:
 		# Tournament bouts resolve per match: a goal reached wins the bout at
-		# once, while a top-out waits for the opponent (or a walkover).
+		# once, and a top-out loses it at once for the player who topped out.
 		_host_tour_check_round()
 		return
 	if bool(result.get("won", false)):
@@ -882,7 +895,12 @@ func _host_apply_finish(id: int, result: Dictionary) -> void:
 		if players.has(pid) and not bool((players[pid] as Dictionary).get("finished", false)):
 			remaining.append(pid)
 	if remaining.size() == 1 and players.size() >= 2:
+		# Everyone else topped out or left: the last player standing wins.
 		_finish_match(remaining[0])
+		return
+	if remaining.is_empty():
+		# Nobody reached the goal and nobody is left running: no winner.
+		_finish_match(0)
 		return
 	progress_changed.emit()
 
@@ -901,6 +919,7 @@ func _finish_match(winner: int) -> void:
 			"id": pid, "name": str(p.get("name", "PLAYER")),
 			"lines": int(p.get("lines", 0)), "score": int(p.get("score", 0)),
 			"elapsed": float(p.get("elapsed", 0.0)), "won": pid == winner,
+			"eliminated": pid != winner,
 		})
 	final_standings = MatchRules.rank_entries(entries)
 	for entry in final_standings:
@@ -929,7 +948,9 @@ func _cli_match_over(winner: int, standings: Array) -> void:
 	if tournament:
 		local_won = champion_id > 0 and champion_id == local_id()
 	else:
-		local_won = local_finished and winner_id == local_id()
+		# The winner may still have been mid-run when everyone else topped out
+		# (last player standing), so `local_finished` is not required here.
+		local_won = winner_id > 0 and winner_id == local_id()
 	match_ended.emit()
 
 
@@ -1064,8 +1085,9 @@ func is_player_eliminated(pid: int) -> bool:
 
 ## Resolves one match of `round_index` on the host when it is ready: a player
 ## reached the line goal (wins at once, even if the opponent is still running),
-## both players topped out, or one/both players have left (walkover).
-## Returns true when the bracket changed.
+## a player topped out (loses at once, so the opponent advances even if still
+## running; two topped-out players leave the bout with no winner), or one/both
+## players have left (walkover). Returns true when the bracket changed.
 func _host_tour_resolve_match(round_index: int, match_index: int) -> bool:
 	var m := MatchRules.bracket_match(bracket, round_index, match_index)
 	if m.is_empty() or bool(m.get("done", false)):
@@ -1114,19 +1136,14 @@ func _host_tour_resolve_match(round_index: int, match_index: int) -> bool:
 				else:
 					winner_idx = a_idx if a_won else b_idx
 			elif a_finished and b_finished:
-				# Both topped out: more lines, then score, then faster time.
-				var first := {
-					"won": false, "lines": int(pa.get("lines", 0)),
-					"score": int(pa.get("score", 0)), "elapsed": float(pa.get("elapsed", 0.0)),
-				}
-				var second := {
-					"won": false, "lines": int(pb.get("lines", 0)),
-					"score": int(pb.get("score", 0)), "elapsed": float(pb.get("elapsed", 0.0)),
-				}
-				winner_idx = a_idx if MatchRules.bout_winner(first, second) == 0 else b_idx
+				# Topping out loses: if both players have topped out there is
+				# no winner. Lines and score never rescue a topped-out run.
+				winner_idx = -1
+			elif a_finished or b_finished:
+				# One player topped out: the opponent advances at once, even
+				# while still mid-run on their own device.
+				winner_idx = b_idx if a_finished else a_idx
 			else:
-				# One player topped out and the other is still running: wait
-				# for the other to reach the goal or top out too.
 				return false
 	elif a_present:
 		winner_idx = a_idx

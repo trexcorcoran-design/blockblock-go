@@ -1738,6 +1738,47 @@ func _test_party_flow() -> void:
 		_check(game._power_label != null, "powerup party turn shows the power-up HUD")
 		game.queue_free()
 		await _frames(2)
+	# A party can pick a 20-line goal, and a party where everyone tops out has
+	# no winner on the final overlay.
+	PartyManager.start_party("versus", 20, ["Ann", "Bob"])
+	game = await _spawn_game("champions")
+	if game is GameScreen:
+		await _frames(2)
+		_check(game._goal() == 20, "party run follows the chosen 20-line goal")
+		var h20 := _overlay_text(game._overlay)
+		_check(h20.contains("first to 20 lines") and h20.contains("First to 20 lines"),
+			"party handoff names the chosen 20-line goal")
+		game._begin_party_turn()
+		await _physics_frames(1)
+		game.lines = 14
+		game.score = 200
+		game._game_over()
+		await _frames(2)
+		var r20 := _overlay_text(game._overlay)
+		_check(r20.contains("TOPPED OUT") and r20.contains("PASS TO BOB"),
+			"a top-out in a 20-line party is recorded and handed over")
+		game.queue_free()
+		await _frames(2)
+		PartyManager.advance()
+		game = await _spawn_game("champions")
+		if game is GameScreen:
+			await _frames(2)
+			game._begin_party_turn()
+			await _physics_frames(1)
+			game.lines = 18
+			game.score = 900
+			game._game_over()
+			await _frames(2)
+			var none_text := _overlay_text(game._overlay)
+			_check(none_text.contains("PARTY COMPLETE!") and none_text.contains("NO WINNER")
+				and none_text.contains("Everyone topped out") and not none_text.contains("WINS!"),
+				"a party where everyone tops out shows NO WINNER instead of crowning one")
+			var none_board := PartyManager.standings()
+			_check(none_board.size() == 2 and not bool(none_board[0].get("won", true))
+				and str(none_board[0]["name"]) == "Bob" and str(none_board[1]["name"]) == "Ann",
+				"topped-out party standings rank by lines with no winner")
+			game.queue_free()
+			await _frames(2)
 	PartyManager.clear()
 
 	SaveManager.data = snapshot
@@ -1942,6 +1983,39 @@ func _test_party_tournament() -> void:
 		game.queue_free()
 		await _frames(2)
 
+	# A 20-line tournament: the first player tops out and loses the bout at
+	# once; the opponent advances without a second run.
+	PartyManager.start_party("versus", 20, ["Ann", "Bob"], true, 9)
+	_check(PartyManager.goal == 20, "a Pass & Play tournament can run at 20 lines")
+	game = await _spawn_game("champions")
+	if game is GameScreen:
+		await _frames(2)
+		_check(game._goal() == 20, "the 20-line tournament bout uses the chosen goal")
+		var first20 := PartyManager.current_player()
+		var opp20 := PartyManager.tournament_opponent_name()
+		game._begin_party_turn()
+		await _physics_frames(1)
+		game.lines = 12
+		game.score = 400
+		game.elapsed = 22.0
+		game._game_over()
+		await _frames(2)
+		_check(PartyManager.tournament_complete() and PartyManager.champion_name() == opp20
+			and PartyManager.leg == 1 and PartyManager.bout_resolved(),
+			"a first-leg top-out hands the bout and the title to the opponent")
+		_check(PartyManager.match_history.size() == 1
+			and bool(PartyManager.match_history.back().get("skipped", false)),
+			"the opponent advances without playing the second run")
+		var t20 := _overlay_text(game._overlay)
+		_check(t20.contains(opp20.left(18).to_upper() + " WINS!") and t20.contains("TOURNAMENT CHAMPION!")
+			and t20.contains(first20 + " — 12 lines") and t20.contains("TOPPED OUT"),
+			"the champion panel records the first leg as a top-out")
+		_check(t20.contains("through (opponent topped out)"),
+			"the skipped second run is shown as a pass through")
+		game.queue_free()
+		await _frames(2)
+	PartyManager.clear()
+
 	for m in Branding.MODES:
 		_check(SaveManager.leaderboard_for(m).size() == int(lb_before[m]),
 			"tournament runs leave the %s leaderboard untouched" % m)
@@ -2068,6 +2142,33 @@ func _test_lan_contract() -> void:
 		"the last player still running wins when everyone else tops out")
 	_check(events["ended"] == 2, "match_ended fires for the second match too")
 
+	# Selectable line goal: host picks 20–50; lobby state, match start and
+	# return_to_lobby all carry the host's choice, and bad values fall back.
+	NetPlay.return_to_lobby()
+	_check(NetPlay.goal == 40 and NetPlay.match_mode == "powerup",
+		"return_to_lobby keeps the default goal and host mode")
+	NetPlay.leave(true)
+	_check(NetPlay.host_game("Host", "versus", false, 20), "host opens a lobby with a 20-line goal")
+	_check(NetPlay.goal == 20 and int(NetPlay._lobby_state().get("goal", 0)) == 20,
+		"the host's chosen goal is stored and sent in lobby state")
+	NetPlay.order.append(2)
+	NetPlay.players[2] = NetPlay._new_player(2, "Guest", true)
+	_check(NetPlay.start_match() and NetPlay.goal == 20, "the 20-line goal carries into the match")
+	NetPlay.report_finish({"won": true, "lines": 20, "score": 2500, "elapsed": 33.0})
+	_check(NetPlay.match_over and NetPlay.winner_id == 1 and NetPlay.local_won,
+		"reaching the 20-line goal wins the LAN race")
+	NetPlay.return_to_lobby()
+	_check(not NetPlay.match_running and NetPlay.goal == 20, "return_to_lobby keeps the host's chosen goal")
+	NetPlay.leave(true)
+	_check(NetPlay.host_game("Host", "versus", true, 35), "host opens a tournament lobby with a 35-line goal")
+	_check(NetPlay.goal == 35 and NetPlay.tournament and int(NetPlay._lobby_state().get("goal", 0)) == 35,
+		"a tournament lobby carries the host's 35-line goal")
+	NetPlay.leave(true)
+	_check(NetPlay.host_game("Host", "versus", true, 37) and NetPlay.goal == 40,
+		"a goal outside the selectable list falls back to 40 lines")
+	NetPlay.leave(true)
+	_check(not NetPlay.session_active and NetPlay.goal == 40, "leaving resets the goal to the default")
+
 	NetPlay.leave(true)
 	_check(not NetPlay.session_active and NetPlay.players.is_empty(), "leave closes the LAN session")
 	_check(not NetPlay._keep_awake and NetPlay._retiring_peers.is_empty(),
@@ -2163,10 +2264,8 @@ func _test_lan_contract() -> void:
 	var other_a := NetPlay.bracket_pid(int(other_m.get("a", -1)))
 	var other_b := NetPlay.bracket_pid(int(other_m.get("b", -1)))
 	NetPlay._host_apply_finish(other_a, {"won": false, "lines": 6, "score": 200, "elapsed": 14.0})
-	_check(NetPlay.tour_round == 0, "one result does not settle the other semifinal")
-	NetPlay._host_apply_finish(other_b, {"won": true, "lines": 40, "score": 7000, "elapsed": 44.0})
 	_check(NetPlay.tour_round == 1 and NetPlay.tournament_round_name() == "FINAL",
-		"both semifinals complete and the final begins")
+		"a top-out settles the other semifinal at once and the final begins")
 	_check(tour_events["rounds"] == [1], "tour_round_started fires for the final")
 	_check(int(NetPlay.players[1]["lines"]) == 0 and not bool(NetPlay.players[1]["finished"]),
 		"a new round gives every finalist fresh stats")
@@ -2174,7 +2273,7 @@ func _test_lan_contract() -> void:
 	_check(bool(final_m.get("playing", false)) and int(final_m.get("opponent", 0)) == other_b,
 		"the host faces the other semifinal winner in the final")
 	_check(NetPlay.is_player_eliminated(other_a) and not NetPlay.is_player_eliminated(other_b),
-		"the losing semifinalist is out and the other winner is alive")
+		"the topping-out semifinalist is out and the opponent advances without reporting")
 	NetPlay.report_finish({"won": true, "lines": 40, "score": 11000, "elapsed": 52.0})
 	_check(NetPlay.match_over and NetPlay.champion_id == 1 and NetPlay.local_won,
 		"winning the final makes the host champion at once")
@@ -2686,6 +2785,27 @@ func _test_multiplayer_lobby() -> void:
 			lobby_sub = label.text
 	_check(lobby._screen_title() == "MULTIPLAYER · 2–8 PLAYERS", "lobby screen title announces 2–8 players")
 	_check(not lobby_sub.is_empty(), "lobby tagline says 2–8 players, 40 lines and no garbage")
+	_check(lobby_sub.contains("first to 40 lines"), "lobby tagline starts on the default 40-line goal")
+	var all_goals := true
+	for g in MatchRules.GOALS:
+		if not buttons.has(str(g)):
+			all_goals = false
+	_check(all_goals, "Pass & Play offers a button for every selectable line goal (20–50)")
+	lobby._set_goal(20)
+	await _frames(2)
+	_check(int(lobby.get("_goal")) == 20, "choosing 20 lines updates the lobby goal")
+	var goal_rules: Label = lobby.get("_mode_rules_label")
+	var sub_after := ""
+	for label in _all_labels(lobby):
+		if label.text.contains("2–8 players") and label.text.contains("no garbage attacks"):
+			sub_after = label.text
+	_check(sub_after.contains("first to 20 lines"), "lobby tagline follows the chosen goal")
+	_check(goal_rules != null and goal_rules.text.contains("First to 20 lines")
+		and goal_rules.text.contains("top out and you lose"),
+		"Pass & Play rules follow the chosen goal and top-out-loses rule")
+	lobby._set_goal(37)
+	await _frames(2)
+	_check(int(lobby.get("_goal")) == 40, "an invalid goal pick falls back to 40 lines")
 	var fields := lobby.find_children("*", "LineEdit", true, false)
 	_check(fields.size() == 2, "Pass & Play starts with two name fields")
 	_check(fields.size() >= 1 and (fields[0] as LineEdit).text == "Lobby Tester",
@@ -2735,10 +2855,22 @@ func _test_multiplayer_lobby() -> void:
 	_check(buttons.has("HOST GAME") and buttons.has("JOIN GAME"), "LAN tab has host and join cards")
 	_check(buttons.has("VERSUS") and buttons.has("POWER-UP"), "LAN host card offers both modes")
 	_check(buttons.has("RACE") and buttons.has("TOURNAMENT"), "LAN host card offers Race and Tournament formats")
+	var lan_goals := true
+	for g in MatchRules.GOALS:
+		if not buttons.has(str(g)):
+			lan_goals = false
+	_check(lan_goals, "LAN host card offers every selectable line goal (20–50)")
 	var lan_tab_text := ""
 	for label in _all_labels(lobby):
 		lan_tab_text += label.text + "\n"
 	_check(lan_tab_text.contains("up to 8 players"), "LAN tab note mentions up to 8 players")
+	lobby._set_goal(30)
+	await _frames(2)
+	lan_tab_text = ""
+	for label in _all_labels(lobby):
+		lan_tab_text += label.text + "\n"
+	_check(int(lobby.get("_goal")) == 30 and lan_tab_text.contains("First to 30 lines"),
+		"LAN host card rules follow the chosen 30-line goal")
 	# Host the LAN lobby in Tournament + Power-Up format.
 	lobby._set_match_format(true)
 	await _frames(2)
@@ -2748,8 +2880,8 @@ func _test_multiplayer_lobby() -> void:
 	lobby._host_lan()
 	await _frames(3)
 	_check(NetPlay.session_active and NetPlay.is_host, "HOST GAME opens a LAN lobby")
-	_check(NetPlay.tournament and NetPlay.match_mode == "powerup",
-		"HOST GAME carries the chosen Tournament and Power-Up format")
+	_check(NetPlay.tournament and NetPlay.match_mode == "powerup" and NetPlay.goal == 30,
+		"HOST GAME carries the chosen Tournament, Power-Up format and 30-line goal")
 	buttons.clear()
 	for b in lobby.find_children("*", "Button", true, false):
 		if b is Button:
@@ -2768,6 +2900,8 @@ func _test_multiplayer_lobby() -> void:
 	_check(lobby_text.contains("1 / 8 players"), "lobby shows the player count out of eight")
 	_check(lobby_text.contains("UDP") and (lobby_text.contains("Join address")
 		or lobby_text.contains("Join port")), "host lobby shows the join address or UDP port")
+	_check(lobby_text.contains("First to 30 lines"), "connected host lobby shows the chosen 30-line goal")
+	_check(buttons.has("50") and buttons.has("20"), "connected host lobby keeps the goal buttons")
 
 	NetPlay.order.append(2)
 	NetPlay.players[2] = NetPlay._new_player(2, "Guest", false)
@@ -2802,6 +2936,16 @@ func _test_multiplayer_lobby() -> void:
 	await _frames(2)
 	_check(NetPlay.tournament and bool(lobby.get("_tournament_mode")),
 		"host format change to Tournament updates the LAN session")
+	lobby._set_goal(50)
+	await _frames(3)
+	_check(NetPlay.goal == 50 and int(lobby.get("_goal")) == 50
+		and int(NetPlay._lobby_state().get("goal", 0)) == 50,
+		"host goal change updates the LAN session and lobby state")
+	var lobby_text50 := ""
+	for label in _all_labels(lobby):
+		lobby_text50 += label.text + "\n"
+	_check(lobby_text50.contains("First to 50 lines") and lobby_text50.contains("first to 50 lines"),
+		"connected host lobby follows the new 50-line goal")
 	lobby._leave_lan()
 	await _frames(3)
 	_check(not NetPlay.session_active, "LEAVE LOBBY closes the LAN session")
@@ -2811,6 +2955,24 @@ func _test_multiplayer_lobby() -> void:
 			buttons[str(b.text)] = b
 	_check(buttons.has("HOST GAME") and buttons.has("JOIN GAME"),
 		"leaving returns to the host/join cards")
+	# Connected client view: the host's goal is shown and cannot be changed.
+	NetPlay.session_active = true
+	NetPlay.is_host = false
+	NetPlay.match_mode = "versus"
+	NetPlay.tournament = true
+	NetPlay.goal = 25
+	NetPlay.players = {1: NetPlay._new_player(1, "Host", true), 2: NetPlay._new_player(2, "Lobby Tester", false)}
+	NetPlay.order = [1, 2]
+	lobby._on_lobby_changed()
+	await _frames(2)
+	var client_text := ""
+	for label in _all_labels(lobby):
+		client_text += label.text + "\n"
+	_check(client_text.contains("LAN LOBBY — CONNECTED")
+		and client_text.contains("Mode: VERSUS  ·  Format: Tournament  ·  Goal: 25 lines (chosen by the host)"),
+		"a connected client sees the host's mode, format and line goal")
+	_check(client_text.contains("First to 25 lines"), "client lobby intro follows the host's goal")
+	NetPlay.leave(true)
 	lobby.queue_free()
 	await _frames(2)
 	NetPlay.leave(true)

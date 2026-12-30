@@ -32,35 +32,49 @@ Two ways to play with friends, picked from **MULTIPLAYER** on the main menu:
 
 - **Pass & Play** — one device, 2–8 players. Available on every build,
   including the browser version. In a Race, players take turns in a race to
-  40 lines; in a Tournament, each bout is a two-run 1v1 where the first player
-  sets the mark and the opponent tries to beat it. Everyone plays the same
-  shared piece sequence so the comparison is fair. Before each run a handoff
-  card names the player who is up next; after the last run the ranked
-  standings appear with **REMATCH** and **LEAVE PARTY** / **LEAVE TOURNAMENT**.
+  the chosen line goal (20, 25, 30, 35, 40 or 50 lines; 40 by default); in a
+  Tournament, each bout is a two-run 1v1 where the first player sets the mark
+  and the opponent tries to beat it. Everyone plays the same shared piece
+  sequence so the comparison is fair. Before each run a handoff card names the
+  player who is up next; after the last run the ranked standings appear with
+  **REMATCH** and **LEAVE PARTY** / **LEAVE TOURNAMENT**.
 - **LAN — same Wi-Fi** — Windows and Android builds on the same network. One
   player hosts (the lobby lists the address to type on the other devices and
   can be discovered automatically over UDP broadcast); the others join with
   that address or pick the host from the discovered list. The host owns the
-  roster (2–8 players), chooses the mode and format and starts the match.
-  Live progress (lines, score, elapsed time) is relayed during play, and the
-  final standings show who reached 40 lines first, then the remaining places.
+  roster (2–8 players), chooses the mode, format and line goal (20, 25, 30,
+  35, 40 or 50 lines; 40 by default) and starts the match. Live progress
+  (lines, score, elapsed time) is relayed during play, and the final standings
+  show who reached the goal first, then the remaining places.
+
+**Topping out loses.** In every multiplayer format, reaching the top of the
+board ends your run and you can never win with a topped-out run. In a Race, a
+player who reaches the goal line wins at once; if everyone tops out, nobody
+wins. In a Tournament, topping out loses the bout immediately — the opponent
+advances even before finishing their own run — and if both players top out,
+the bout has no winner (and a final with no winner crowns no champion).
 
 Two formats are offered in both places:
 
-- **Race** — all-play: every player runs once, and the fastest 40-line finish
-  (or the best run if nobody reaches the goal) wins.
+- **Race** — all-play: every player runs once, and the first to reach the
+  line goal (or the last player still standing if everyone else tops out)
+  wins; if nobody reaches the goal and the last player also tops out, there
+  is no winner.
 - **Tournament** — single-elimination knockout for 2–8 players: random draw,
-  1v1 bouts (first to 40 lines; two runs per bout in Pass & Play, side by side
-  in LAN), first-round byes when the count is not 2, 4 or 8, winners advance
-  until one champion is left. The bracket is shown on the handoff/result cards,
-  in the LAN waiting panel and on the final standings.
+  1v1 bouts (first to the line goal; two runs per bout in Pass & Play, side by
+  side in LAN where topping out settles the bout at once), first-round byes
+  when the count is not 2, 4 or 8, winners advance until one champion is left.
+  The bracket is shown on the handoff/result cards, in the LAN waiting panel
+  and on the final standings.
 
 Every multiplayer match is pure stacking: **there are no garbage attacks** — a
 line clear only helps the player who made it. Two modes are offered:
 
-- **Versus** — modern Champions rules, first to 40 lines wins.
-- **Power-Up** — modern Champions rules plus the power-ups below, first to 40
-  lines wins. (It uses the Champions soundtrack, like all Power-Up play.)
+- **Versus** — modern Champions rules, first to the chosen line goal (40 by
+  default) wins, topping out loses.
+- **Power-Up** — modern Champions rules plus the power-ups below, first to the
+  chosen line goal (40 by default) wins, topping out loses. (It uses the
+  Champions soundtrack, like all Power-Up play.)
 
 Multiplayer runs never touch your local leaderboards, lifetime statistics or
 milestones, and never ask for a player name. In the browser version only Pass &
@@ -312,9 +326,10 @@ godot --headless --path . res://tests/scene_smoke.tscn
   seed, per-turn results, final standings, rematch, and that multiplayer runs
   never touch leaderboards/stats/milestones), the Pass & Play tournament flow
   (bye, handoff, two-run bouts, advancement, champion, rematch), the LAN
-  contract (roster for up to 8 players, lobby state with host-chosen mode and
-  format, 40-line race, tournament bracket/rounds/champion, finish standings,
-  no garbage fields, discovery packets and beacon parsing), the LAN tournament
+  contract (roster for up to 8 players, lobby state with host-chosen mode,
+  format and selectable line goal, race finish, tournament
+  bracket/rounds/champion, finish standings, no garbage fields, discovery
+  packets and beacon parsing), the LAN tournament
   game screen (waiting panel, bout won, reload for the next round, eliminated
   and bye panels, champion overlay, back to lobby), the multiplayer lobby
   (2–8 player count, Race/Tournament and Versus/Power-Up toggles, name

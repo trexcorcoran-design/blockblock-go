@@ -365,7 +365,7 @@ func _test_branding_modes_and_migration() -> void:
 	_check(Branding.NAME == "blockblockgo", "public name is blockblockgo")
 	_check(Branding.FULL_NAME == "blockblockgo", "full name is blockblockgo")
 	_check(not Branding.DISCLAIMER.to_lower().contains("stratafall"), "disclaimer carries no old name")
-	_check(Branding.VERSION == "1.4.3" and Branding.VERSION_TAG == "v1.4.3", "version is 1.4.3")
+	_check(Branding.VERSION == "1.4.4" and Branding.VERSION_TAG == "v1.4.4", "version is 1.4.4")
 	_check(Branding.WEB_URL == "https://trexcorcoran-design.github.io/blockblock-go/",
 		"web version URL points at the GitHub Pages site")
 	_check(Branding.MODES == ["champions", "classic", "impossible"],
@@ -659,7 +659,20 @@ func _test_powerups() -> void:
 
 func _test_match_rules() -> void:
 	print("\n[multiplayer rules]")
-	_check(MatchRules.GOAL == 40, "multiplayer races to 40 lines")
+	_check(MatchRules.GOAL == 40 and MatchRules.GOALS == [20, 25, 30, 35, 40, 50],
+		"multiplayer races to 40 lines by default and offers 20–50 in steps")
+	_check(MatchRules.clean_goal(20) == 20 and MatchRules.clean_goal(50) == 50
+		and MatchRules.clean_goal(37) == 40 and MatchRules.clean_goal(0) == 40,
+		"only the selectable line goals are accepted")
+	_check(MatchRules.mode_rules("versus", 20).contains("First to 20 lines")
+		and MatchRules.mode_rules("versus", 20).contains("top out and you lose")
+		and MatchRules.mode_rules("versus", 37).contains("First to 40 lines"),
+		"mode rules follow the chosen goal and top-out-loses rule")
+	_check(MatchRules.tournament_rules("versus", 50).contains("races to 50 lines")
+		and MatchRules.tournament_rules("versus", 50).contains("Top out and you lose")
+		and MatchRules.tournament_rules("powerup", 25).contains("First to 25 lines")
+		and MatchRules.tournament_rules("powerup", 25).contains("power-up"),
+		"tournament rules follow the chosen goal and keep the mode rules")
 	_check(MatchRules.MIN_PLAYERS == 2 and MatchRules.MAX_PLAYERS == 8, "2 to 8 players")
 	_check(MatchRules.MODES == ["versus", "powerup"], "versus and power-up multiplayer modes")
 	_check(MatchRules.clean_name("  Alice  ") == "Alice", "names are trimmed")
@@ -688,6 +701,16 @@ func _test_match_rules() -> void:
 		{"id": 1, "name": "B", "lines": 40, "score": 200, "elapsed": 80.0, "won": true},
 	])
 	_check(int(r3[0]["id"]) == 1, "between two winners the faster run ranks first")
+	var r4 := MatchRules.rank_entries([
+		{"id": 0, "name": "A", "lines": 38, "score": 9000, "elapsed": 70.0, "won": false, "eliminated": true},
+		{"id": 1, "name": "B", "lines": 22, "score": 1500, "elapsed": 55.0, "won": false, "eliminated": false},
+		{"id": 2, "name": "C", "lines": 0, "score": 0, "elapsed": 0.0, "won": false, "pending": true},
+		{"id": 3, "name": "D", "lines": 25, "score": 500, "elapsed": 31.0, "won": true},
+	])
+	_check(int(r4[0]["id"]) == 3, "a goal run ranks above unfinished and topped-out runs")
+	_check(int(r4[1]["id"]) == 1 and int(r4[2]["id"]) == 0 and int(r4[3]["id"]) == 2,
+		"a player still running ranks above a top-out, and unplayed turns sit last")
+	_check(not r4[1].has("_group") and int(r4[2]["rank"]) == 3, "ranking keys are cleaned up")
 	# No garbage concept exists anywhere in the shared rules: only the player
 	# facing rules text mentions that line clears never send garbage.
 	_check(not _strip_string_literals(_code_without_comments("res://scripts/core/match_rules.gd"))
@@ -960,22 +983,24 @@ func _test_bout_winner() -> void:
 	_check(MatchRules.bout_winner(out_big, goal_slow) == 1, "reaching the goal wins from either slot")
 	_check(MatchRules.bout_winner(goal_fast, goal_slow) == 0, "two goal runs go to the faster time (first faster)")
 	_check(MatchRules.bout_winner(goal_slow, goal_fast) == 1, "two goal runs go to the faster time (second faster)")
-	_check(MatchRules.bout_winner(out_big, out_small) == 0, "two unfinished runs go to more lines first")
-	_check(MatchRules.bout_winner(out_small, out_big) == 1, "more lines wins from either slot")
+	# Topping out always loses: two topped-out runs have no winner, no matter
+	# how many lines or points either player scored.
+	_check(MatchRules.bout_winner(out_big, out_small) == -1,
+		"two topped-out runs have no winner even with more lines")
+	_check(MatchRules.bout_winner(out_small, out_big) == -1,
+		"topping out in either slot never wins the bout")
 	_check(MatchRules.bout_winner({"won": false, "lines": 20, "score": 300, "elapsed": 40.0},
-		{"won": false, "lines": 20, "score": 500, "elapsed": 50.0}) == 1,
-		"equal lines go to the higher score")
-	_check(MatchRules.bout_winner({"won": false, "lines": 20, "score": 300, "elapsed": 40.0},
-		{"won": false, "lines": 20, "score": 300, "elapsed": 50.0}) == 0,
-		"equal lines and score go to the faster run")
+		{"won": false, "lines": 20, "score": 500, "elapsed": 50.0}) == -1,
+		"a higher score does not rescue a top-out")
 	_check(MatchRules.bout_winner({"won": false, "lines": 5, "score": 100, "elapsed": 30.0},
-		{"won": false, "lines": 5, "score": 100, "elapsed": 30.0}) == 0,
-		"a dead heat goes to the first-listed player")
+		{"won": false, "lines": 5, "score": 100, "elapsed": 30.0}) == -1,
+		"even an identical pair of top-outs has no winner")
 	_check(MatchRules.bout_winner({"won": true, "lines": 40, "score": 100, "elapsed": 60.0},
 		{"won": true, "lines": 40, "score": 800, "elapsed": 60.0}) == 0,
 		"two goal runs at the same time go to the first-listed player")
 	_check(MatchRules.bout_winner({}, goal_fast) == 1, "a missing first run loses to a finished one")
-	_check(MatchRules.bout_winner({}, {}) == 0, "two empty runs are a dead heat")
+	_check(MatchRules.bout_winner(goal_fast, {}) == 0, "a missing second run loses to a finished one")
+	_check(MatchRules.bout_winner({}, {}) == -1, "two empty runs have no winner")
 
 
 # ------------------------------------------------------------ party manager
@@ -992,6 +1017,35 @@ func _test_party_manager() -> void:
 	_check(pm.mode == "powerup", "power-up party mode is accepted")
 	pm.start_party("bogus", 0, ["A"])
 	_check(pm.mode == "versus" and pm.goal == 40, "unknown mode/goal fall back safely")
+	pm.start_party("versus", 20, ["A", "B"])
+	_check(pm.goal == 20 and pm.mode == "versus", "a party accepts a selectable 20-line goal")
+	pm.start_party("versus", 50, ["A", "B"])
+	_check(pm.goal == 50, "a party accepts a selectable 50-line goal")
+	pm.start_party("versus", 37, ["A", "B"])
+	_check(pm.goal == 40, "a goal outside the selectable list falls back to 40")
+	# All-play race where everyone tops out: no winner; topped-out turns still rank.
+	pm.start_party("versus", 20, ["Ann", "Bob", "Cid"])
+	pm.record_result({"lines": 15, "score": 900, "elapsed": 40.0, "won": false})
+	pm.advance()
+	pm.record_result({"lines": 18, "score": 500, "elapsed": 50.0, "won": false})
+	pm.advance()
+	pm.record_result({"lines": 9, "score": 1500, "elapsed": 25.0, "won": false})
+	var all_out: Array = pm.standings()
+	_check(all_out.size() == 3 and not bool(all_out[0].get("won", true))
+		and bool(all_out[0].get("eliminated", false)),
+		"a party where everyone tops out has no winner")
+	_check(str(all_out[0]["name"]) == "Bob" and str(all_out[1]["name"]) == "Ann"
+		and str(all_out[2]["name"]) == "Cid",
+		"topped-out party turns still rank by lines, score and time")
+	# A goal run beats a topped-out turn in the party standings.
+	pm.start_party("versus", 20, ["Ann", "Bob"])
+	pm.record_result({"lines": 20, "score": 1000, "elapsed": 60.0, "won": true})
+	pm.advance()
+	pm.record_result({"lines": 19, "score": 5000, "elapsed": 30.0, "won": false})
+	var mixed: Array = pm.standings()
+	_check(str(mixed[0]["name"]) == "Ann" and str(mixed[1]["name"]) == "Bob"
+		and bool(mixed[0]["won"]) and bool(mixed[1]["eliminated"]),
+		"a goal run ranks above a topped-out turn in the party standings")
 	_check(pm.players.size() == 2, "a one-player party is padded to two players")
 	pm.start_party("versus", 40, ["A", "B", "C", "D", "E", "F"])
 	_check(pm.players.size() == 6, "a six-player party is kept whole")
@@ -1125,21 +1179,62 @@ func _test_party_tournament() -> void:
 	t.advance()
 	t.record_result({"lines": 40, "score": 100, "elapsed": 80.0, "won": true})
 	_check(t.champion_index() == ra, "the faster goal run wins even with a lower score")
-	# Top-out with more lines beats a top-out with fewer lines.
+	# Topping out in the first leg loses the bout at once: the opponent advances
+	# without playing a second run.
 	t.reset_results()
-	var rb: int = t.turn
+	var rb: int = t.tournament_opponent_index()
+	var ra_lose: int = t.turn
 	t.record_result({"lines": 35, "score": 500, "elapsed": 80.0, "won": false})
+	_check(t.champion_index() == rb and rb != ra_lose, "first-leg top-out makes the opponent the champion")
+	_check(t.match_history.size() == 1 and bool(t.match_history.back().get("skipped", false))
+		and (t.match_history.back().get("second", {}) as Dictionary).is_empty()
+		and int(t.match_history.back().get("winner", -1)) == rb
+		and str(t.match_history.back().get("first", {}).get("name", "")) == t.players[ra_lose]
+		and int(t.match_history.back().get("first", {}).get("lines", 0)) == 35,
+		"a first-leg top-out resolves the bout with the first run recorded and no second run")
+	_check(t.leg == 1 and t.bout_resolved(), "a resolved first-leg top-out closes the bout")
 	t.advance()
-	t.record_result({"lines": 12, "score": 900, "elapsed": 30.0, "won": false})
-	_check(t.champion_index() == rb, "when both top out, more lines wins the bout")
-	# Goal beats a top-out with more lines.
+	_check(t.turn == rb and t.tournament_complete(), "advancing leaves the cursor on the opponent who advanced")
+	# A goal run in the first leg still gives the opponent a second run, and a
+	# second-leg top-out loses even with more lines.
 	t.reset_results()
 	var rc_a: int = t.turn
 	var rc_b: int = t.tournament_opponent_index()
-	t.record_result({"lines": 39, "score": 9000, "elapsed": 90.0, "won": false})
-	t.advance()
 	t.record_result({"lines": 40, "score": 400, "elapsed": 120.0, "won": true})
-	_check(t.champion_index() == rc_b and rc_b != rc_a, "the second player can win the bout with a goal run")
+	_check(t.leg == 0 and t.champion_index() == -1, "a first-leg goal run does not decide the bout yet")
+	t.advance()
+	_check(t.leg == 1 and t.turn == rc_b, "a first-leg goal run hands the second run to the opponent")
+	t.record_result({"lines": 39, "score": 9000, "elapsed": 90.0, "won": false})
+	_check(t.champion_index() == rc_a and not bool(t.match_history.back().get("skipped", true))
+		and not (t.match_history.back().get("second", {}) as Dictionary).is_empty(),
+		"a goal run beats a second-leg top-out")
+	# A second-leg goal run faster than the mark wins even from the second slot.
+	t.reset_results()
+	var rd_a: int = t.turn
+	var rd_b: int = t.tournament_opponent_index()
+	t.record_result({"lines": 40, "score": 1200, "elapsed": 60.0, "won": true})
+	t.advance()
+	t.record_result({"lines": 40, "score": 400, "elapsed": 45.0, "won": true})
+	_check(t.champion_index() == rd_b and rd_b != rd_a, "a faster second goal run wins the bout")
+	# A tournament can run on a chosen 20-line goal; topping out in the first
+	# round advances the opponent and the next undecided match comes up.
+	var tg = load("res://scripts/autoload/party_manager.gd").new()
+	tg.start_party("versus", 20, ["A", "B", "C", "D"], true, 321)
+	_check(tg.goal == 20 and tg.bracket_rounds() == 2, "a tournament accepts a 20-line goal")
+	var tg_a: int = tg.turn
+	var tg_b: int = tg.tournament_opponent_index()
+	var tg_other: int = tg.match_index + 1
+	if tg_other >= 2:
+		tg_other = 0
+	tg.record_result({"lines": 12, "score": 100, "elapsed": 20.0, "won": false})
+	_check(tg.match_history.size() == 1 and int(tg.match_history.back().get("winner", -1)) == tg_b
+		and int(tg.match_history.back().get("first", {}).get("player", -1)) == tg_a,
+		"a first-leg top-out advances the opponent in the opening round")
+	_check(not tg.tournament_complete(), "a first-round top-out does not end a four-player tournament")
+	tg.advance()
+	_check(tg.leg == 0 and tg.turn != tg_a and tg.turn != tg_b and tg.match_index == tg_other,
+		"the next semifinal starts after a top-out")
+	tg.free()
 
 	# Power-Up tournaments use the same bracket.
 	t.start_party("powerup", 40, ["P1", "P2"], true, 55)
@@ -1299,6 +1394,39 @@ func _test_net_play_contract() -> void:
 		and bool(clean.get("in_match", false)), "discovery payload is sanitised and clamped to 8 players")
 	_check(int(net_script.parse_discovery_packet(net_script.make_discovery_packet("H", 0, false)).get("count", 0)) == 1,
 		"discovery player count never drops below 1")
+	# Selectable line goal: lobby state carries it and cleans unknown values.
+	var net = load("res://scripts/autoload/net_play.gd").new()
+	net.match_mode = "powerup"
+	net.tournament = true
+	net.goal = 25
+	var lobby: Dictionary = net._lobby_state()
+	_check(int(lobby.get("goal", 0)) == 25, "lobby state carries the host's chosen line goal")
+	net.goal = 40
+	net._apply_lobby_state({"order": [1, 2], "players": {}, "running": false,
+		"mode": "versus", "tournament": false, "goal": 50})
+	_check(net.goal == 50 and net.match_mode == "versus" and not net.tournament,
+		"a client follows the host's goal from lobby state")
+	net._apply_lobby_state({"order": [], "players": {}, "goal": 37})
+	_check(net.goal == 40, "a bad lobby goal falls back to 40 lines")
+	net._reset_session()
+	_check(net.goal == 40, "leaving a session resets the goal to 40 lines")
+	# Client match start accepts a valid goal and cleans a bad one.
+	var start_net = load("res://scripts/autoload/net_play.gd").new()
+	start_net.session_active = true
+	start_net.is_host = false
+	var roster: Dictionary = {}
+	for pid in [1, 2]:
+		roster[pid] = start_net._new_player(pid, "P%d" % pid, true)
+	start_net._cli_start("versus", 20, 99, [1, 2], roster, false, {}, [], 0)
+	_check(start_net.goal == 20 and start_net.match_running and not start_net.tournament,
+		"a client starts a race with the host's chosen goal")
+	start_net._cli_start("powerup", 33, 99, [1, 2], roster, true, MatchRules.build_bracket(2, 1), [1, 2], 0)
+	_check(start_net.goal == 40 and start_net.tournament and start_net.match_mode == "powerup",
+		"a match start with an invalid goal falls back to 40 lines")
+	start_net._reset_session()
+	_check(start_net.goal == 40, "client session reset restores the default goal")
+	start_net.free()
+	net.free()
 
 
 ## A fresh NetPlay node configured as a host with the given roster of peer ids.
@@ -1371,14 +1499,6 @@ func _test_net_play_tournament() -> void:
 	_check(not np._host_tour_resolve_match(0, 3), "a bout with no results cannot be resolved")
 	var pa: Dictionary = np.players[a_pid]
 	pa["finished"] = true
-	pa["won"] = false
-	pa["lines"] = 34
-	pa["score"] = 5000
-	pa["elapsed"] = 20.0
-	_check(not np._host_tour_resolve_match(0, 3),
-		"a topped-out player waits for the opponent to reach the goal or top out")
-	_check(bool(np.tournament_match_for(a_pid).get("playing", false))
-		and bool(np.is_player_playing(a_pid)), "a finished player still counts as in the bout until it resolves")
 	pa["won"] = true
 	pa["lines"] = 40
 	pa["score"] = 800
@@ -1451,26 +1571,49 @@ func _test_net_play_tournament() -> void:
 		and bool(MatchRules.bracket_match(np2.bracket, 0, 1)["done"]),
 		"a bout with nobody left is recorded as no result")
 
-	# Both players topped out: more lines, then score, then faster time decides.
+	# Topping out loses the bout at once, even while the opponent is still
+	# playing: the opponent advances (and wins the final) without reporting.
 	var np4 = _net_host([1, 51], 55)
 	var m4: Dictionary = MatchRules.bracket_match(np4.bracket, 0, 0)
 	var p4a := int(np4.bracket_order[int(m4["a"])])
 	var p4b := int(np4.bracket_order[int(m4["b"])])
 	np4.players[p4a]["finished"] = true
 	np4.players[p4a]["won"] = false
-	np4.players[p4a]["lines"] = 20
-	np4.players[p4a]["score"] = 1000
-	np4.players[p4a]["elapsed"] = 30.0
-	_check(not np4._host_tour_resolve_match(0, 0),
-		"one top-out still waits for the other player")
-	np4.players[p4b]["finished"] = true
-	np4.players[p4b]["won"] = false
-	np4.players[p4b]["lines"] = 25
-	np4.players[p4b]["score"] = 500
-	np4.players[p4b]["elapsed"] = 40.0
-	_check(np4._host_tour_resolve_match(0, 0), "two top-outs resolve the bout")
-	_check(int(MatchRules.bracket_match(np4.bracket, 0, 0)["winner"]) == int(m4["b"]),
-		"more lines wins when both players top out")
+	np4.players[p4a]["lines"] = 34
+	np4.players[p4a]["score"] = 5000
+	np4.players[p4a]["elapsed"] = 20.0
+	_check(bool(np4.tournament_match_for(p4a).get("playing", false))
+		and bool(np4.is_player_playing(p4a)), "a player is still live until their result resolves")
+	_check(np4._host_tour_resolve_match(0, 0),
+		"a top-out resolves the bout at once while the opponent is still playing")
+	_check(int(MatchRules.bracket_match(np4.bracket, 0, 0)["winner"]) == int(m4["b"])
+		and not bool(np4.players[p4b].get("finished", false)),
+		"the opponent advances on a top-out even though they never reported")
+	_check(np4.is_player_eliminated(p4a) and not np4.is_player_eliminated(p4b),
+		"the topped-out player is eliminated and the opponent stays alive")
+	_check(MatchRules.bracket_is_complete(np4.bracket) and MatchRules.bracket_champion(np4.bracket) == int(m4["b"]),
+		"the top-out resolves the final bracket in the opponent's favour")
+	# Both players topped out: no winner, no lines/score tie-break, no champion.
+	var np4b = _net_host([1, 52], 55)
+	for pid in [1, 52]:
+		np4b.players[pid]["finished"] = true
+		np4b.players[pid]["won"] = false
+		np4b.players[pid]["lines"] = 20
+		np4b.players[pid]["score"] = 1000
+		np4b.players[pid]["elapsed"] = 30.0
+	np4b.players[52]["lines"] = 25
+	np4b.players[52]["score"] = 500
+	np4b.players[52]["elapsed"] = 40.0
+	_check(np4b._host_tour_resolve_match(0, 0), "two top-outs resolve the bout")
+	_check(int(MatchRules.bracket_match(np4b.bracket, 0, 0)["winner"]) == -1
+		and bool(MatchRules.bracket_match(np4b.bracket, 0, 0)["done"]),
+		"two topped-out runs leave the bout with no winner even with more lines")
+	_check(MatchRules.bracket_is_complete(np4b.bracket) and MatchRules.bracket_champion(np4b.bracket) == -1,
+		"a final where both top out crowns no champion")
+	var table4b: Array = np4b._tournament_standings()
+	_check(table4b.size() == 2 and not bool(table4b[0].get("won", true))
+		and not bool(table4b[1].get("won", true)),
+		"standings after a double top-out mark nobody as the winner")
 	# A player who leaves hands the bout to the opponent even if the opponent
 	# had already topped out.
 	var np5 = _net_host([1, 61], 56)

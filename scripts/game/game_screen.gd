@@ -2269,11 +2269,15 @@ func _lan_live_standings() -> Array:
 		if not NetPlay.players.has(id):
 			continue
 		var p: Dictionary = NetPlay.players[id]
+		var finished := bool(p.get("finished", false))
+		var won := bool(p.get("won", false))
 		entries.append({
 			"id": int(id), "name": str(p.get("name", "PLAYER")),
 			"lines": int(p.get("lines", 0)), "score": int(p.get("score", 0)),
 			"elapsed": float(p.get("elapsed", 0.0)),
-			"won": bool(p.get("won", false)),
+			"won": won,
+			# Topped-out players rank below anyone still running the race.
+			"eliminated": finished and not won,
 		})
 	return MatchRules.rank_entries(entries)
 
@@ -2363,7 +2367,7 @@ func _show_party_handoff() -> void:
 		MatchRules.mode_title(PartyManager.mode), PartyManager.goal], 16, Ui.ACCENT)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(sub)
-	var rules := Ui.wrapped(MatchRules.mode_rules(PartyManager.mode), 14, Ui.MUTED)
+	var rules := Ui.wrapped(MatchRules.mode_rules(PartyManager.mode, PartyManager.goal), 14, Ui.MUTED)
 	rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	rules.custom_minimum_size = Vector2(520, 0)
 	box.add_child(rules)
@@ -2374,7 +2378,7 @@ func _show_party_handoff() -> void:
 			var r: Dictionary = PartyManager.results[i]
 			played.append("%s — %d lines · %s%s" % [
 				PartyManager.players[i], int(r.get("lines", 0)), _num(int(r.get("score", 0))),
-				" · GOAL" if bool(r.get("won", false)) else ""])
+				" · GOAL" if bool(r.get("won", false)) else " · TOPPED OUT"])
 	if not played.is_empty():
 		var prev := Ui.label("Already played:\n" + "\n".join(played), 13, Ui.MUTED)
 		prev.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2422,7 +2426,7 @@ func _show_tour_handoff_body() -> void:
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.custom_minimum_size = Vector2(620, 0)
 	box.add_child(sub)
-	var rules := Ui.wrapped(MatchRules.mode_rules(PartyManager.mode), 13, Ui.MUTED)
+	var rules := Ui.wrapped(MatchRules.mode_rules(PartyManager.mode, PartyManager.goal), 13, Ui.MUTED)
 	rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	rules.custom_minimum_size = Vector2(620, 0)
 	box.add_child(rules)
@@ -2448,7 +2452,7 @@ func _show_tour_handoff_body() -> void:
 
 ## "40 lines · 12,345 points · 01:23 · GOAL" style one-line summary of a run.
 func _bout_run_text(result: Dictionary) -> String:
-	var tail := "GOAL" if bool(result.get("won", false)) else "no goal"
+	var tail := "GOAL" if bool(result.get("won", false)) else "TOPPED OUT"
 	return "%d lines · %s points · %s · %s" % [
 		int(result.get("lines", 0)), _num(int(result.get("score", 0))),
 		_clock(float(result.get("elapsed", 0.0))), tail]
@@ -2493,11 +2497,19 @@ func _show_party_result(won: bool) -> void:
 	panel.add_child(box)
 
 	if last:
-		var winner_name := str(PartyManager.current_player())
-		if not standings.is_empty() and typeof(standings[0]) == TYPE_DICTIONARY:
-			winner_name = str((standings[0] as Dictionary).get("name", winner_name))
 		box.add_child(Ui.title("PARTY COMPLETE!", 22, Ui.ACCENT))
-		box.add_child(Ui.title("%s WINS!" % winner_name.left(18).to_upper(), 40, Ui.GOLD))
+		var has_winner := not standings.is_empty() and typeof(standings[0]) == TYPE_DICTIONARY \
+			and bool((standings[0] as Dictionary).get("won", false))
+		if has_winner:
+			var winner_name := str((standings[0] as Dictionary).get("name", PartyManager.current_player()))
+			box.add_child(Ui.title("%s WINS!" % winner_name.left(18).to_upper(), 40, Ui.GOLD))
+		else:
+			# Topping out loses: when nobody reached the goal there is no winner.
+			box.add_child(Ui.title("NO WINNER", 40, Ui.BAD))
+			var why := Ui.wrapped("Everyone topped out — nobody reached the %d-line goal." % PartyManager.goal, 15, Ui.ACCENT)
+			why.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			why.custom_minimum_size = Vector2(560, 0)
+			box.add_child(why)
 	else:
 		box.add_child(Ui.title("GOAL REACHED!" if won else "TOPPED OUT", 38,
 			Ui.GOLD if won else Ui.BAD))
@@ -2558,9 +2570,29 @@ func _show_tour_result(_won: bool) -> void:
 
 	if PartyManager.tournament_complete():
 		var champ := PartyManager.champion_name()
-		box.add_child(Ui.title("TOURNAMENT CHAMPION!", 22, Ui.ACCENT))
-		box.add_child(Ui.title("%s WINS!" % champ.left(18).to_upper(), 40, Ui.GOLD))
+		box.add_child(Ui.title("TOURNAMENT CHAMPION!" if not champ.is_empty() else "TOURNAMENT COMPLETE",
+			22, Ui.ACCENT))
+		if champ.is_empty():
+			box.add_child(Ui.title("NO CHAMPION", 40, Ui.BAD))
+		else:
+			box.add_child(Ui.title("%s WINS!" % champ.left(18).to_upper(), 40, Ui.GOLD))
 		box.add_child(summary)
+		# When the deciding bout ended on a first-leg top-out, show who ran and
+		# who advanced without needing a second run.
+		if not PartyManager.match_history.is_empty():
+			var last_rec: Dictionary = PartyManager.match_history.back()
+			var last_first: Dictionary = last_rec.get("first", {})
+			if bool(last_rec.get("skipped", false)) and not last_first.is_empty():
+				var lf_row := Ui.label("%s — %s" % [
+					str(last_first.get("name", "PLAYER A")).left(18), _bout_run_text(last_first)], 14, Ui.TEXT)
+				lf_row.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				box.add_child(lf_row)
+				var skip_idx := int(last_rec.get("b", -1))
+				var skip_name := str(PartyManager.players[skip_idx]) \
+					if skip_idx >= 0 and skip_idx < PartyManager.players.size() else ""
+				var lf_skip := Ui.label("%s — through (opponent topped out)" % skip_name.left(18), 14, Ui.GOLD)
+				lf_skip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				box.add_child(lf_skip)
 		box.add_child(Ui.spacer(2))
 		var head := Ui.section("BRACKET", 13)
 		head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2613,15 +2645,21 @@ func _show_tour_result(_won: bool) -> void:
 		go.grab_focus()
 		return
 
-	# Second run of the bout: the winner has already been carried forward.
+	# Bout verdict: the winner has already been carried forward. This covers a
+	# completed second run and a first-leg top-out (the opponent advances at
+	# once and the second run is skipped).
 	var rec: Dictionary = {}
 	if not PartyManager.match_history.is_empty():
 		rec = PartyManager.match_history.back()
 	var winner_name := str(rec.get("winner_name", PartyManager.current_player()))
 	var first: Dictionary = rec.get("first", {})
 	var second: Dictionary = rec.get("second", {})
-	var a_name := str(first.get("name", "PLAYER A"))
-	var b_name := str(second.get("name", PartyManager.current_player()))
+	var a_name := str(first.get("name", PartyManager.current_player()))
+	var b_name := str(second.get("name", ""))
+	if b_name.is_empty() and not first.is_empty():
+		var skip_idx := int(rec.get("b", -1))
+		if skip_idx >= 0 and skip_idx < PartyManager.players.size():
+			b_name = str(PartyManager.players[skip_idx])
 	box.add_child(Ui.title("%s WINS THE BOUT!" % winner_name.left(18).to_upper(), 34, Ui.GOLD))
 	box.add_child(Ui.title("%s · %s" % [str(rec.get("round_name", PartyManager.tournament_round_name())),
 		MatchRules.mode_title(PartyManager.mode)], 16, Ui.ACCENT))
@@ -2632,6 +2670,8 @@ func _show_tour_result(_won: bool) -> void:
 		rows.append("%s — %s" % [a_name.left(18), _bout_run_text(first)])
 	if not second.is_empty():
 		rows.append("%s — %s" % [b_name.left(18), _bout_run_text(second)])
+	elif bool(rec.get("skipped", false)) and not b_name.is_empty():
+		rows.append("%s — through (opponent topped out)" % b_name.left(18))
 	for row in rows:
 		var rl := Ui.label(row, 15, Ui.TEXT)
 		rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2768,7 +2808,8 @@ func _on_net_progress() -> void:
 ## the local player finishing: the opponent reached the goal first (the run is
 ## lost at once) or the opponent left (the run is parked as a walkover win).
 ## The host resolves the bout immediately, so a still-playing loser must not
-## keep dropping pieces behind the waiting panel.
+## keep dropping pieces behind the waiting panel. (Topping out yourself also
+## loses the bout at once, via the normal finish report.)
 func _sync_lan_tour_bout() -> void:
 	if not _lan or _lan_ended or _lan_reloading or not NetPlay.tournament or NetPlay.match_over:
 		return
@@ -2824,16 +2865,20 @@ func _show_lan_overlay() -> void:
 		title_color = Ui.GOLD if _won else Ui.BAD
 		detail = "Waiting for the other players to finish…"
 	elif kind == "final":
-		title_text = "YOU WIN!" if NetPlay.local_won else "MATCH COMPLETE"
-		title_color = Ui.GOLD if NetPlay.local_won else Ui.TEXT
-		detail = ""
-		if NetPlay.local_won:
-			detail = "First to the %d-line goal!" % target
+		if NetPlay.winner_id <= 0:
+			# Topping out loses: if nobody reached the goal and nobody was left
+			# running, the race ends with no winner.
+			title_text = "MATCH COMPLETE"
+			title_color = Ui.BAD
+			detail = "Everyone topped out — no winner."
+		elif NetPlay.local_won:
+			title_text = "YOU WIN!"
+			title_color = Ui.GOLD
+			detail = _lan_race_win_detail(true)
 		else:
-			for entry in NetPlay.final_standings:
-				if typeof(entry) == TYPE_DICTIONARY and int((entry as Dictionary).get("id", 0)) == NetPlay.winner_id:
-					detail = "%s reached the %d-line goal first." % [
-						str((entry as Dictionary).get("name", "A player")).left(18), target]
+			title_text = "MATCH COMPLETE"
+			title_color = Ui.TEXT
+			detail = _lan_race_win_detail(false)
 	elif kind == "ended":
 		title_text = "MATCH ENDED"
 		title_color = Ui.BAD
@@ -2888,6 +2933,26 @@ func _show_lan_overlay() -> void:
 		actions.add_child(menu)
 		if host_in_match:
 			_clear_overlay_button_focus(actions)
+
+
+## Explains how a LAN race was won: reaching the line goal first, or being the
+## last player standing after everyone else topped out.
+func _lan_race_win_detail(local: bool) -> String:
+	var target := NetPlay.goal if NetPlay.goal > 0 else MatchRules.GOAL
+	var wid := NetPlay.winner_id
+	var wname := "A player"
+	var reached_goal := false
+	if NetPlay.players.has(wid):
+		var p: Dictionary = NetPlay.players[wid]
+		wname = str(p.get("name", wname)).left(18)
+		reached_goal = bool(p.get("won", false))
+	if local:
+		if reached_goal:
+			return "First to the %d-line goal!" % target
+		return "Last player standing — everyone else topped out!"
+	if reached_goal:
+		return "%s reached the %d-line goal first." % [wname, target]
+	return "%s wins — last player standing!" % wname
 
 
 ## Tournament overlay body: waiting / eliminated / through-to-next-round while
@@ -2977,7 +3042,7 @@ func _fill_lan_tour_overlay(box: VBoxContainer, kind: String) -> void:
 	elif own_bout_live and NetPlay.local_finished:
 		title_text = "GOAL REACHED!" if NetPlay.local_won else "TOPPED OUT"
 		title_color = Ui.GOLD if NetPlay.local_won else Ui.BAD
-		detail = "Waiting for %s to finish…" % str(info.get("opponent_name", "your opponent")).left(18)
+		detail = "Waiting for the host to confirm the bout result…"
 	elif own_bout_live:
 		title_text = "WAITING FOR OPPONENT"
 		title_color = Ui.ACCENT
